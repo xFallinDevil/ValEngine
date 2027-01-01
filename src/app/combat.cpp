@@ -36,6 +36,7 @@ void App::startBots() {
 
 // In tests the bots only appear when asked for.
 bool App::botsActive() const {
+    if (program.net.active()) return botRenderer.isReady();
     return botRenderer.isReady() && botRenderer.agents.ready(bots.rules.living) && mode->hasBots(settings) && (!test.on || settings.botsEnabled > 0);
 }
 
@@ -167,12 +168,14 @@ void App::playerShot(std::vector<Bullet>& bullets, const Damage& damage, bool is
     bool body = false, head = false;
     int dead = 0;
     std::vector<std::pair<Hit, bool>> kills;  // through a wall or not
+    std::vector<Hit> netHits;
     for (Bullet& b : bullets) {
         const Hit c = bots.shoot(b.from, b.dir, b.path.until, damage, drawAlpha, &b.path, bullets.size() > 1);
         scoreboard.shot(c, std::exchange(isNew, false));
         b.didHit = c.found;
         b.hitAt = c.dist;
         if (!c.found) continue;
+        if (program.net.active()) netHits.push_back(c);
         hitEffect(c, b.from + b.dir * c.dist, b.dir, damage.falloff(c.dist) * b.path.left(c.dist));
         (c.region == Head ? head : body) = true;
         dead += c.killed;
@@ -180,6 +183,7 @@ void App::playerShot(std::vector<Bullet>& bullets, const Damage& damage, bool is
         Weapon::match.victim = botRenderer.agents.portrait(c.agent);
         kills.emplace_back(c, b.path.left(c.dist) < 1);
     }
+    if (program.net.active()) netPlayerShot(bullets, netHits);
     hitParts(bullets, damage);
     if (head || body) sound.play(botRenderer.sounds[head ? 1 : 0]);
     if (dead) {

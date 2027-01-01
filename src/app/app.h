@@ -227,6 +227,16 @@ private:
     bool chatPopups() const;
     void hudChat();
 
+    // net_play.cpp: private rooms, chat commands, and remote players
+    void pollNet();
+    void runChatCommand(const std::string& input);
+    void hostPrivateRoom(uint16_t port = net::kDefaultPort);
+    void joinPrivateRoom(const std::string& target);
+    void leavePrivateRoom();
+    void netPlayerShot(const std::vector<Bullet>& bullets, const std::vector<Hit>& hits);
+    void drawNetNames();
+    void privateRoomRows();
+
     // menu/buy_menu.cpp: only changes the weapon
     void drawShop();
     void shopStats(const std::string& viewed, ImVec2 at);
@@ -499,7 +509,11 @@ private:
 
     // The chat. What was already told is kept, to tell only what changes.
     ChatLog chat;
-    bool chatOpen = false, chatUpdate = false;
+    bool chatOpen = false, chatFocus = false, chatUpdate = false;
+    char chatInput[256]{};
+    char roomCodeBuf[64]{};
+    char roomNameBuf[32]{};
+    std::vector<uint8_t> netRemoteIds;
     struct ChatJob {
         int line = 0;  // of the chat; 0: nothing being read
         double since = 0;

@@ -187,6 +187,11 @@ bool App::chatShows() const { return gameHud.art.ready() && !ui.menuOpen && !edi
 bool App::chatPopups() const { return settings.showHud > 0 && settings.showChat > 0; }
 
 void App::hudChat() {
-    const auto& keys = settings.keys.t[ActChat];
-    gameHud.drawChat(chat, chatOpen, chatPopups(), "Mouse wheel scrolls, " + keyName(keys[0] ? keys[0] : keys[1]) + " closes");
+    std::string submitted;
+    const std::string hint = program.net.active() ? "Type message or /help" : "Type /host, /join <code>, or /help";
+    if (gameHud.drawChat(chat, chatOpen, chatPopups(), hint, chatInput, sizeof chatInput, &chatFocus, &submitted)) {
+        if (!submitted.empty()) runChatCommand(submitted);
+        chatOpen = false;
+        ui.chatOpen = false;
+    }
 }

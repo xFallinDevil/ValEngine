@@ -6,6 +6,7 @@
 #include "engine/audio/sound.h"
 #include "engine/render/renderer.h"
 #include "game/weapons/skins.h"
+#include "net/session.h"
 #include "update/updater.h"
 #include <filesystem>
 #include <memory>
@@ -35,4 +36,5 @@ struct Program {
     std::vector<SoundEvent> menuSounds;
     Sound menuSound;
     std::optional<Next> next;  // where to go after this place; none: the program ends
+    net::Session net;  // private room session (persists across map changes)
 };

@@ -9,7 +9,7 @@ float ChatLog::Line::shown(double now) const {
 }
 
 const char* ChatLog::name(Channel channel) {
-    constexpr const char* kNames[]{"System", "Match", "Warning", "Error"};
+    constexpr const char* kNames[]{"System", "Match", "Warning", "Error", "Room"};
     return kNames[int(channel)];
 }
 

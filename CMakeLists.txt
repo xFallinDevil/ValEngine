@@ -54,7 +54,10 @@ add_library(val_rules STATIC
   src/game/ui/crosshair.cpp
   src/game/weapons/penetration.cpp
   src/game/weapons/recoil.cpp
-  src/game/weapons/weapon_stats.cpp)
+  src/game/weapons/weapon_stats.cpp
+  src/net/chat_command.cpp
+  src/net/protocol.cpp
+  src/net/room_code.cpp)
 target_include_directories(val_rules PUBLIC src PRIVATE "${CMAKE_BINARY_DIR}/generated")
 target_link_libraries(val_rules PUBLIC user32)
 
@@ -114,6 +117,12 @@ foreach(name val_update val_install)
 endforeach()
 target_link_libraries(val_update PUBLIC winhttp bcrypt)
 
+# Private rooms: non-blocking UDP listen-server/client and UPnP port forwarding.
+add_library(val_net STATIC src/net/session.cpp src/net/upnp.cpp)
+target_include_directories(val_net PUBLIC src)
+target_compile_definitions(val_net PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(val_net PUBLIC val_rules ws2_32 winhttp)
+
 add_executable(ValEngine WIN32
   src/app/abilities.cpp
   src/app/app.cpp
@@ -150,6 +159,7 @@ add_executable(ValEngine WIN32
   src/app/spike_play.cpp
   src/app/main.cpp
   src/app/narration.cpp
+  src/app/net_play.cpp
   src/app/options.cpp
   src/app/refresher.cpp
   src/app/rhythm/hit_sounds.cpp
@@ -163,7 +173,7 @@ add_executable(ValEngine WIN32
   src/app/updates.cpp
   src/app/window.cpp
   src/app/app.rc)
-target_link_libraries(ValEngine PRIVATE val_game val_update val_install imgui winmm)
+target_link_libraries(ValEngine PRIVATE val_game val_update val_install val_net imgui winmm)
 
 # What the player opens, next to the folder of the game.
 add_executable(launcher WIN32 src/launcher/main.cpp src/app/app.rc)
@@ -173,7 +183,7 @@ target_compile_definitions(launcher PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN
 
 enable_testing()
 set(STATS_FILE "${CMAKE_SOURCE_DIR}/tests/weapon_stats.txt")
-foreach(name abilities chat movement recoil bots crosshair rhythm light attack_drill defense_drill drill_code spike narration walls ways scene valorant_config)
+foreach(name abilities chat movement recoil bots crosshair rhythm light attack_drill defense_drill drill_code spike narration walls ways scene valorant_config net)
   add_executable(${name}_tests tests/${name}_tests.cpp)
   target_link_libraries(${name}_tests PRIVATE val_rules)
   target_compile_definitions(${name}_tests PRIVATE STATS_FILE="${STATS_FILE}")
