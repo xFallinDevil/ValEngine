@@ -187,6 +187,14 @@ std::optional<std::array<uint8_t, 4>> soapExternalIp(const std::string& controlU
     return parseIpv4(xmlTag(resp, "NewExternalIPAddress"));
 }
 
+bool isPrivateIpv4(const std::array<uint8_t, 4>& ip) {
+    if (ip[0] == 10 || ip[0] == 127) return true;
+    if (ip[0] == 192 && ip[1] == 168) return true;
+    if (ip[0] == 172 && ip[1] >= 16 && ip[1] <= 31) return true;
+    if (ip[0] == 100 && ip[1] >= 64 && ip[1] <= 127) return true;  // CGNAT
+    return false;
+}
+
 }  // namespace
 
 std::optional<std::array<uint8_t, 4>> localLanIpv4() {
@@ -213,11 +221,15 @@ NetworkInfo discoverAndForward(uint16_t port) {
     NetworkInfo info;
     if (const auto lan = localLanIpv4()) info.lan = Endpoint{*lan, port};
 
+    bool doubleNat = false;
     if (const std::string loc = discoverIgdLocation(); !loc.empty()) {
         std::string ctrl, st;
         if (findControlUrl(loc, ctrl, st)) {
             if (info.lan) info.upnpMapped = soapAddPortMapping(ctrl, st, info.lan->ipString(), port);
-            if (const auto ext = soapExternalIp(ctrl, st)) info.external = Endpoint{*ext, port};
+            if (const auto ext = soapExternalIp(ctrl, st)) {
+                if (isPrivateIpv4(*ext)) doubleNat = true;
+                else info.external = Endpoint{*ext, port};
+            }
         }
     }
 
@@ -229,7 +241,9 @@ NetworkInfo discoverAndForward(uint16_t port) {
         }
     }
 
-    if (info.upnpMapped && info.external)
+    if (doubleNat && info.external)
+        info.note = "Double-NAT detected; use LAN/Tailscale/Radmin or forward UDP " + std::to_string(port) + " on main router";
+    else if (info.upnpMapped && info.external)
         info.note = "UPnP opened UDP " + std::to_string(port) + " (" + info.external->toString() + ")";
     else if (info.external)
         info.note = "No UPnP router found; forward UDP " + std::to_string(port) + " or use LAN/VPN";

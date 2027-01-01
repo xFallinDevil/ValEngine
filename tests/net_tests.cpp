@@ -65,6 +65,18 @@ static void testChatCommands() {
         assert(c.kind == net::ChatCmdKind::None && c.arg == "hello everyone");
     }
     {
+        const auto c = net::parseChatCommand("/mode duel");
+        assert(c.kind == net::ChatCmdKind::Mode && c.arg == "duel");
+    }
+    {
+        const auto c = net::parseChatCommand("/team b");
+        assert(c.kind == net::ChatCmdKind::Team && c.arg == "b");
+    }
+    {
+        const auto c = net::parseChatCommand("/restart");
+        assert(c.kind == net::ChatCmdKind::Restart);
+    }
+    {
         const auto c = net::parseChatCommand("/foobar");
         assert(c.kind == net::ChatCmdKind::Unknown && c.arg == "foobar");
     }
@@ -79,11 +91,11 @@ static void testProtocol() {
         assert(out.name == in.name && out.agent == in.agent);
     }
     {
-        const net::JoinAcceptPkt in{3, "Ascent", "HostPlayer"};
+        const net::JoinAcceptPkt in{3, 2, net::RoomMode::TeamDuel, "Ascent", "HostPlayer"};
         const auto bytes = net::writeJoinAccept(in);
         net::JoinAcceptPkt out;
         assert(net::readJoinAccept(bytes.data(), bytes.size(), out));
-        assert(out.playerId == 3 && out.map == "Ascent" && out.hostName == "HostPlayer");
+        assert(out.playerId == 3 && out.team == 2 && out.mode == net::RoomMode::TeamDuel && out.map == "Ascent" && out.hostName == "HostPlayer");
     }
     {
         net::PlayerStatePkt in{};
@@ -120,6 +132,13 @@ static void testProtocol() {
         net::MapChangePkt out;
         assert(net::readMapChange(bytes.data(), bytes.size(), out));
         assert(out.map == "Bonsai");
+    }
+    {
+        const net::RoomConfigPkt in{net::RoomMode::TeamDuel, 5, 3, 1, 1, 1};
+        const auto bytes = net::writeRoomConfig(in);
+        net::RoomConfigPkt out;
+        assert(net::readRoomConfig(bytes.data(), bytes.size(), out));
+        assert(out.mode == net::RoomMode::TeamDuel && out.round == 5 && out.scoreA == 3 && out.scoreB == 1 && out.roundState == 1 && out.winnerTeam == 1);
     }
     // Truncated packet must fail safely
     const uint8_t garbage[3]{0x45, 0x56, 1};

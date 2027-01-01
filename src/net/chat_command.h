@@ -1,4 +1,4 @@
-// Pure chat command parser for private rooms: /host, /join, /leave, /code, /name, /players, /help.
+// Pure chat command parser for private rooms: /host, /join, /leave, /code, /name, /players, /mode, /team, /restart, /help.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -14,6 +14,9 @@ enum class ChatCmdKind {
     Code,     // /code
     Name,     // /name <nickname>
     Players,  // /players
+    Mode,     // /mode <freeroam|dm|duel>
+    Team,     // /team <a|b>
+    Restart,  // /restart
     Help,     // /help
 };
 

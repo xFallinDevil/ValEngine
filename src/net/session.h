@@ -26,7 +26,7 @@ struct RemotePlayer {
 };
 
 struct RoomEvent {
-    enum class Kind { Notice, Error, Chat, MapChange, Shot };
+    enum class Kind { Notice, Error, Chat, MapChange, Shot, RoundReset };
     Kind kind = Kind::Notice;
     std::string sender;
     std::string text;
@@ -46,6 +46,9 @@ public:
 
     void setName(const std::string& name);
     void setMap(const std::string& map);
+    void setRoomMode(RoomMode mode);
+    void setLocalTeam(uint8_t team);
+    void restartRoom();
     void sendChat(const std::string& text);
     void sendShot(const ShotEventPkt& shot);
 
@@ -56,6 +59,9 @@ public:
     bool active() const { return mode_ == Mode::Hosting || mode_ == Mode::Joined; }
     bool connecting() const { return mode_ == Mode::Connecting; }
     uint8_t localId() const { return localId_; }
+    uint8_t localTeam() const { return localTeam_; }
+    RoomMode roomMode() const { return roomConfig_.mode; }
+    const RoomConfigPkt& roomConfig() const { return roomConfig_; }
     uint16_t hostPort() const { return port_; }
     const std::string& localName() const { return localName_; }
     const std::string& currentMap() const { return currentMap_; }
@@ -88,6 +94,8 @@ private:
     void broadcast(const std::vector<uint8_t>& bytes, uint8_t exceptId = 0);
     uint8_t findPeerByAddr(const PeerAddr& addr) const;
     uint8_t allocateId() const;
+    uint8_t pickBalancedTeam() const;
+    void tickHostRounds(double now, bool localAlive);
     void handleHostPacket(const PeerAddr& from, const uint8_t* data, size_t len, double now);
     void handleClientPacket(const PeerAddr& from, const uint8_t* data, size_t len, double now);
     void pushNotice(const std::string& text);
@@ -97,8 +105,11 @@ private:
     uintptr_t sock_ = ~uintptr_t(0);  // INVALID_SOCKET without exposing winsock2.h in header
     Mode mode_ = Mode::Offline;
     uint8_t localId_ = 0;
+    uint8_t localTeam_ = 1;
     uint16_t port_ = kDefaultPort;
     uint32_t seq_ = 0;
+    RoomConfigPkt roomConfig_{RoomMode::Deathmatch, 1, 0, 0, 0, 0};
+    double roundOverAt_ = 0;
     std::string localName_ = "Player";
     std::string localAgent_ = "Wushu";
     std::string currentMap_ = "Ascent";

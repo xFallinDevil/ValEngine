@@ -89,7 +89,7 @@ bool parseHeader(const uint8_t* data, size_t len, PacketHeader& out) {
     uint8_t ver = 0, type = 0;
     if (!r.u16(magic) || !r.u8(ver) || !r.u8(type)) return false;
     if (magic != kPacketMagic || ver != kProtocolVersion) return false;
-    if (type < uint8_t(PacketType::JoinRequest) || type > uint8_t(PacketType::MapChange)) return false;
+    if (type < uint8_t(PacketType::JoinRequest) || type > uint8_t(PacketType::RoomConfig)) return false;
     out = {PacketType(type), r.pos};
     return true;
 }
@@ -111,6 +111,8 @@ bool readJoinRequest(const uint8_t* data, size_t len, JoinRequestPkt& out) {
 std::vector<uint8_t> writeJoinAccept(const JoinAcceptPkt& p) {
     Writer w(PacketType::JoinAccept);
     w.u8(p.playerId);
+    w.u8(p.team);
+    w.u8(uint8_t(p.mode));
     w.str(p.map, kMaxMapLen);
     w.str(p.hostName, kMaxNameLen);
     return w.buf;
@@ -118,10 +120,13 @@ std::vector<uint8_t> writeJoinAccept(const JoinAcceptPkt& p) {
 
 bool readJoinAccept(const uint8_t* data, size_t len, JoinAcceptPkt& out) {
     Reader r;
-    return initReader(data, len, PacketType::JoinAccept, r)
-        && r.u8(out.playerId)
-        && r.str(out.map, kMaxMapLen)
-        && r.str(out.hostName, kMaxNameLen);
+    uint8_t mode = 0;
+    if (!initReader(data, len, PacketType::JoinAccept, r)
+        || !r.u8(out.playerId) || !r.u8(out.team) || !r.u8(mode)
+        || !r.str(out.map, kMaxMapLen) || !r.str(out.hostName, kMaxNameLen))
+        return false;
+    out.mode = mode <= uint8_t(RoomMode::TeamDuel) ? RoomMode(mode) : RoomMode::Deathmatch;
+    return true;
 }
 
 std::vector<uint8_t> writeLeave(const LeavePkt& p) {
@@ -161,6 +166,7 @@ std::vector<uint8_t> writePlayerState(const PlayerStatePkt& p) {
     w.u8(p.flags);
     w.u8(p.life);
     w.u8(p.gun);
+    w.u8(p.team);
     w.str(p.name, kMaxNameLen);
     w.str(p.agent, kMaxNameLen);
     return w.buf;
@@ -173,7 +179,7 @@ bool readPlayerState(const uint8_t* data, size_t len, PlayerStatePkt& out) {
         && r.f32(out.px) && r.f32(out.py) && r.f32(out.pz)
         && r.f32(out.vx) && r.f32(out.vy) && r.f32(out.vz)
         && r.f32(out.yaw) && r.f32(out.pitch) && r.f32(out.height)
-        && r.u8(out.flags) && r.u8(out.life) && r.u8(out.gun)
+        && r.u8(out.flags) && r.u8(out.life) && r.u8(out.gun) && r.u8(out.team)
         && r.str(out.name, kMaxNameLen)
         && r.str(out.agent, kMaxNameLen);
 }
@@ -226,6 +232,28 @@ bool readMapChange(const uint8_t* data, size_t len, MapChangePkt& out) {
     Reader r;
     return initReader(data, len, PacketType::MapChange, r)
         && r.str(out.map, kMaxMapLen);
+}
+
+std::vector<uint8_t> writeRoomConfig(const RoomConfigPkt& p) {
+    Writer w(PacketType::RoomConfig);
+    w.u8(uint8_t(p.mode));
+    w.u8(p.round);
+    w.u8(p.scoreA);
+    w.u8(p.scoreB);
+    w.u8(p.roundState);
+    w.u8(p.winnerTeam);
+    return w.buf;
+}
+
+bool readRoomConfig(const uint8_t* data, size_t len, RoomConfigPkt& out) {
+    Reader r;
+    uint8_t mode = 0;
+    if (!initReader(data, len, PacketType::RoomConfig, r)
+        || !r.u8(mode) || !r.u8(out.round) || !r.u8(out.scoreA)
+        || !r.u8(out.scoreB) || !r.u8(out.roundState) || !r.u8(out.winnerTeam))
+        return false;
+    out.mode = mode <= uint8_t(RoomMode::TeamDuel) ? RoomMode(mode) : RoomMode::Deathmatch;
+    return true;
 }
 
 }  // namespace net

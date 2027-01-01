@@ -76,6 +76,16 @@ uint8_t Session::allocateId() const {
     return 0;
 }
 
+uint8_t Session::pickBalancedTeam() const {
+    int countA = (localTeam_ == 1) ? 1 : 0;
+    int countB = (localTeam_ == 2) ? 1 : 0;
+    for (const auto& [id, peer] : peers_) {
+        if (peer.info.state.team == 1) countA++;
+        else if (peer.info.state.team == 2) countB++;
+    }
+    return countA <= countB ? 1 : 2;
+}
+
 void Session::pushNotice(const std::string& text) {
     events_.push_back({RoomEvent::Kind::Notice, "", text, {}});
 }
@@ -113,8 +123,13 @@ bool Session::host(uint16_t port, const std::string& map, const std::string& pla
     sock_ = static_cast<uintptr_t>(s);
     mode_ = Mode::Hosting;
     localId_ = 1;
+    localTeam_ = 1;
     port_ = port;
     seq_ = 0;
+    roomConfig_.round = 1;
+    roomConfig_.scoreA = roomConfig_.scoreB = 0;
+    roomConfig_.roundState = roomConfig_.winnerTeam = 0;
+    roundOverAt_ = 0;
     if (!playerName.empty()) localName_ = playerName.substr(0, kMaxNameLen);
     if (!agent.empty()) localAgent_ = agent.substr(0, kMaxNameLen);
     if (!map.empty()) currentMap_ = map.substr(0, kMaxMapLen);
@@ -190,6 +205,34 @@ void Session::setMap(const std::string& map) {
     if (map.empty() || map == currentMap_) return;
     currentMap_ = map.substr(0, kMaxMapLen);
     if (mode_ == Mode::Hosting) broadcast(writeMapChange({currentMap_}));
+}
+
+void Session::setRoomMode(RoomMode m) {
+    roomConfig_.mode = m;
+    roomConfig_.round = 1;
+    roomConfig_.scoreA = roomConfig_.scoreB = 0;
+    roomConfig_.roundState = roomConfig_.winnerTeam = 0;
+    roundOverAt_ = 0;
+    if (mode_ == Mode::Hosting) {
+        broadcast(writeRoomConfig(roomConfig_));
+        pushNotice(std::string("Mode changed to ") + roomModeName(m));
+        events_.push_back({RoomEvent::Kind::RoundReset, "", "", {}});
+    }
+}
+
+void Session::setLocalTeam(uint8_t team) {
+    if (team == 1 || team == 2) localTeam_ = team;
+}
+
+void Session::restartRoom() {
+    if (mode_ != Mode::Hosting) return;
+    roomConfig_.round = 1;
+    roomConfig_.scoreA = roomConfig_.scoreB = 0;
+    roomConfig_.roundState = roomConfig_.winnerTeam = 0;
+    roundOverAt_ = 0;
+    broadcast(writeRoomConfig(roomConfig_));
+    pushNotice("Match restarted");
+    events_.push_back({RoomEvent::Kind::RoundReset, "", "", {}});
 }
 
 void Session::sendChat(const std::string& text) {
@@ -282,12 +325,15 @@ void Session::poll(double now, const PlayerStatePkt& localState) {
         PlayerStatePkt s = localState;
         s.playerId = localId_;
         s.seq = ++seq_;
+        s.team = roomConfig_.mode == RoomMode::TeamDuel ? localTeam_ : 0;
         s.name = localName_;
         s.agent = localAgent_;
         const auto bytes = writePlayerState(s);
         if (mode_ == Mode::Hosting) broadcast(bytes);
         else sendTo(hostAddr_, bytes);
     }
+
+    if (mode_ == Mode::Hosting) tickHostRounds(now, (localState.flags & kFlagAlive) != 0);
 
     // Periodic ping / keepalive
     if (now - lastPingSent_ >= kPingInterval) {
@@ -336,13 +382,15 @@ void Session::handleHostPacket(const PeerAddr& from, const uint8_t* data, size_t
             p.info.id = id;
             p.info.name = req.name.empty() ? ("Player " + std::to_string(id)) : req.name;
             p.info.agent = req.agent.empty() ? "Wushu" : req.agent;
+            p.info.state.team = pickBalancedTeam();
             p.info.lastHeard = now;
             pushNotice(p.info.name + " joined the room");
             broadcast(writeChatMsg({0, "Room", p.info.name + " joined"}), id);
         } else {
             peers_[id].info.lastHeard = now;
         }
-        sendTo(from, writeJoinAccept({id, currentMap_, localName_}));
+        sendTo(from, writeJoinAccept({id, peers_[id].info.state.team, roomConfig_.mode, currentMap_, localName_}));
+        sendTo(from, writeRoomConfig(roomConfig_));
         return;
     }
 
@@ -416,11 +464,14 @@ void Session::handleClientPacket(const PeerAddr& from, const uint8_t* data, size
             if (!readJoinAccept(data, len, acc)) break;
             const bool wasConnecting = (mode_ == Mode::Connecting);
             localId_ = acc.playerId;
+            if (acc.team == 1 || acc.team == 2) localTeam_ = acc.team;
+            roomConfig_.mode = acc.mode;
             mode_ = Mode::Joined;
             currentMap_ = acc.map;
             if (wasConnecting) {
-                pushNotice("Joined " + acc.hostName + "'s room on " + acc.map);
+                pushNotice("Joined " + acc.hostName + "'s room on " + acc.map + " [" + roomModeName(acc.mode) + "]");
                 events_.push_back({RoomEvent::Kind::MapChange, acc.hostName, acc.map, {}});
+                events_.push_back({RoomEvent::Kind::RoundReset, "", "", {}});
             }
             break;
         }
@@ -481,7 +532,58 @@ void Session::handleClientPacket(const PeerAddr& from, const uint8_t* data, size
             events_.push_back({RoomEvent::Kind::MapChange, "", mc.map, {}});
             break;
         }
+        case PacketType::RoomConfig: {
+            RoomConfigPkt rc;
+            if (!readRoomConfig(data, len, rc)) break;
+            const bool newRound = (rc.mode != roomConfig_.mode) || (rc.round != roomConfig_.round && rc.roundState == 0);
+            if (rc.roundState == 1 && roomConfig_.roundState == 0 && rc.winnerTeam > 0) {
+                const std::string side = rc.winnerTeam == 1 ? "Attackers" : "Defenders";
+                pushNotice("Round " + std::to_string(rc.round) + " won by " + side + " (" + std::to_string(rc.scoreA) + "-" + std::to_string(rc.scoreB) + ")");
+            } else if (rc.mode != roomConfig_.mode) {
+                pushNotice(std::string("Mode changed to ") + roomModeName(rc.mode));
+            }
+            roomConfig_ = rc;
+            if (newRound) events_.push_back({RoomEvent::Kind::RoundReset, "", "", {}});
+            break;
+        }
         default: break;
+    }
+}
+
+void Session::tickHostRounds(double now, bool localAlive) {
+    if (roomConfig_.mode != RoomMode::TeamDuel) return;
+    if (roomConfig_.roundState == 1) {
+        if (now - roundOverAt_ >= 3.0) {
+            roomConfig_.round++;
+            roomConfig_.roundState = 0;
+            roomConfig_.winnerTeam = 0;
+            broadcast(writeRoomConfig(roomConfig_));
+            pushNotice("Round " + std::to_string(roomConfig_.round) + " (" + std::to_string(roomConfig_.scoreA) + "-" + std::to_string(roomConfig_.scoreB) + ")");
+            events_.push_back({RoomEvent::Kind::RoundReset, "", "", {}});
+        }
+        return;
+    }
+    int totalA = 0, aliveA = 0, totalB = 0, aliveB = 0;
+    if (localTeam_ == 1) { totalA++; if (localAlive) aliveA++; }
+    else                 { totalB++; if (localAlive) aliveB++; }
+    for (const auto& [id, peer] : peers_) {
+        if (!peer.info.hasState) continue;
+        const bool isAlive = (peer.info.state.flags & kFlagAlive) != 0;
+        if (peer.info.state.team == 1) { totalA++; if (isAlive) aliveA++; }
+        else if (peer.info.state.team == 2) { totalB++; if (isAlive) aliveB++; }
+    }
+    if (totalA == 0 || totalB == 0) return;  // wait until both teams have at least 1 player
+    if (aliveA == 0 || aliveB == 0) {
+        const uint8_t winner = (aliveA > 0) ? 1 : 2;
+        if (winner == 1) roomConfig_.scoreA++;
+        else roomConfig_.scoreB++;
+        roomConfig_.roundState = 1;
+        roomConfig_.winnerTeam = winner;
+        roundOverAt_ = now;
+        broadcast(writeRoomConfig(roomConfig_));
+        const std::string side = winner == 1 ? "Attackers" : "Defenders";
+        pushNotice("Round " + std::to_string(roomConfig_.round) + " won by " + side
+            + " (" + std::to_string(roomConfig_.scoreA) + "-" + std::to_string(roomConfig_.scoreB) + ")");
     }
 }
 

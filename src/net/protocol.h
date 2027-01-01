@@ -8,11 +8,25 @@
 namespace net {
 
 inline constexpr uint16_t kPacketMagic = 0x5645u;  // "VE"
-inline constexpr uint8_t kProtocolVersion = 1;
+inline constexpr uint8_t kProtocolVersion = 2;
 inline constexpr uint8_t kMaxPlayers = 10;
 inline constexpr size_t kMaxNameLen = 20;
 inline constexpr size_t kMaxMapLen = 32;
 inline constexpr size_t kMaxChatLen = 200;
+
+enum class RoomMode : uint8_t {
+    FreeRoam   = 0,
+    Deathmatch = 1,
+    TeamDuel   = 2,
+};
+
+inline const char* roomModeName(RoomMode m) {
+    switch (m) {
+        case RoomMode::Deathmatch: return "Deathmatch (FFA)";
+        case RoomMode::TeamDuel:   return "Team Duel (Rounds)";
+        default:                   return "Free Roam";
+    }
+}
 
 enum class PacketType : uint8_t {
     JoinRequest = 1,
@@ -24,6 +38,7 @@ enum class PacketType : uint8_t {
     ShotEvent   = 7,
     ChatMsg     = 8,
     MapChange   = 9,
+    RoomConfig  = 10,
 };
 
 struct JoinRequestPkt {
@@ -33,6 +48,8 @@ struct JoinRequestPkt {
 
 struct JoinAcceptPkt {
     uint8_t playerId = 0;
+    uint8_t team = 0;  // 0=none/FFA, 1=Attackers, 2=Defenders
+    RoomMode mode = RoomMode::Deathmatch;
     std::string map;
     std::string hostName;
 };
@@ -55,6 +72,7 @@ struct PlayerStatePkt {
     uint8_t flags = 0;  // bit0=onGround, bit1=crouched, bit2=alive, bit3=shooting, bit4=zoomed
     uint8_t life = 100;
     uint8_t gun = 13;   // BotGun::Vandal
+    uint8_t team = 0;   // 0=FFA, 1=Attackers, 2=Defenders
     std::string name;
     std::string agent;
 };
@@ -84,6 +102,15 @@ struct ChatMsgPkt {
 
 struct MapChangePkt {
     std::string map;
+};
+
+struct RoomConfigPkt {
+    RoomMode mode = RoomMode::Deathmatch;
+    uint8_t round = 1;
+    uint8_t scoreA = 0;
+    uint8_t scoreB = 0;
+    uint8_t roundState = 0;  // 0=Live, 1=RoundOver
+    uint8_t winnerTeam = 0;  // 0=none, 1=Attackers, 2=Defenders
 };
 
 struct PacketHeader {
@@ -116,5 +143,8 @@ bool readChatMsg(const uint8_t* data, size_t len, ChatMsgPkt& out);
 
 std::vector<uint8_t> writeMapChange(const MapChangePkt& p);
 bool readMapChange(const uint8_t* data, size_t len, MapChangePkt& out);
+
+std::vector<uint8_t> writeRoomConfig(const RoomConfigPkt& p);
+bool readRoomConfig(const uint8_t* data, size_t len, RoomConfigPkt& out);
 
 }  // namespace net

@@ -46,6 +46,9 @@ ChatCommand parseChatCommand(const std::string& raw) {
     if (cmd == "code" || cmd == "room") return {ChatCmdKind::Code, rest};
     if (cmd == "name" || cmd == "nick") return {ChatCmdKind::Name, rest};
     if (cmd == "players" || cmd == "who" || cmd == "list") return {ChatCmdKind::Players, rest};
+    if (cmd == "mode" || cmd == "gamemode") return {ChatCmdKind::Mode, lower(rest)};
+    if (cmd == "team" || cmd == "side") return {ChatCmdKind::Team, lower(rest)};
+    if (cmd == "restart" || cmd == "reset") return {ChatCmdKind::Restart, rest};
     if (cmd == "help" || cmd == "?") return {ChatCmdKind::Help, rest};
     return {ChatCmdKind::Unknown, cmd};
 }
