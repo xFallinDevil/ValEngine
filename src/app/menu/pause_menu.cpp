@@ -126,11 +126,13 @@ void App::matchPage() {
     if (own) names.push_back(own);
     const bool hasOptions = takesDrills() && !editor;
     if (hasOptions) names.insert(names.end(), {"DEFENSE", "OPTIONS"});
+    names.push_back("PRIVATE ROOM");
     names.push_back("SKIN TEST");
     int& sub = subpage[MatchPage];
     sub = std::clamp(sub, 0, int(names.size()) - 1);
     kit.subtabs(names, sub);
     if (sub == int(names.size()) - 1) return skinTestRows();
+    if (sub == int(names.size()) - 2) return privateRoomRows();
     if (sub == 2) {
         kit.beginList("options", MenuKit::kUnderSubtabs);
         kit.section("DRILLS");

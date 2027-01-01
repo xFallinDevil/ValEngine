@@ -23,8 +23,9 @@ void App::readKeys() {
         if (test.mouse) mouseX = std::exchange(test.mouse, 0);
         if (test.mouseDown) mouseY = std::exchange(test.mouseDown, 0);
     }
-    const bool typing = ui.shopOpen && ImGui::GetIO().WantTextInput;
-    const bool isOpen = ui.shopOpen || ui.menuOpen;
+    if (!ui.chatOpen && chatOpen) chatOpen = false;  // closed via Esc in windowProc
+    const bool typing = (ui.shopOpen && ImGui::GetIO().WantTextInput) || chatOpen;
+    const bool isOpen = ui.shopOpen || ui.menuOpen || chatOpen;
     if (isOpen && !windowWasOpen) {
         ImGui::GetIO().ClearInputKeys();
         ImGui::GetIO().ClearInputMouse();
@@ -53,7 +54,12 @@ void App::readKeys() {
         clicked[q] = valid[q] && (turned || !wasValid[q]);
     }
     wasValid = valid;
-    if (clicked[ActChat] && chatShows()) chatOpen = !chatOpen;
+    if (clicked[ActChat] && chatShows() && !chatOpen) {
+        chatOpen = true;
+        chatFocus = true;
+        chatInput[0] = '\0';
+    }
+    ui.chatOpen = chatOpen && chatShows() && !ui.menuOpen;
     if (ui.captureAction >= 0) captureKey();
     if (!ui.menuOpen && hasWeapons && clicked[ActShop]) ui.shopOpen = !ui.shopOpen && !editor;
 }
@@ -144,7 +150,7 @@ void App::simulate() {
         stepAbilities(pushed);
         if (drill) drill->confine(player);
         playSteps(mov);
-        if (botsActive()) bots.step(world, player, settings.mov);
+        if (botsActive() && !program.net.active()) bots.step(world, player, settings.mov);
     }
     feelExplosion();
     leaveFallZones();
