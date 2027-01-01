@@ -299,8 +299,9 @@ bool App::frame() {
     pollSpike();
     pollAbilities();
     pollWeapons();
-    // in a drill, the end of the round is what brings the player back
-    if (playing() && (drill ? drill->over() : life <= 0 && time - diedAt > mode->respawnDelay())) respawn();
+    // in a drill, or in Team Duel private rooms, the end of the round is what brings the player back
+    const bool waitNetRound = program.net.active() && program.net.roomMode() == net::RoomMode::TeamDuel;
+    if (playing() && !waitNetRound && (drill ? drill->over() : life <= 0 && time - diedAt > mode->respawnDelay())) respawn();
     alive = life > 0;
     // The menus change what is open during the frame; the decisions of this frame use what was open at its start.
     const bool isPlaying = playing();

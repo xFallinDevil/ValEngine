@@ -37,7 +37,6 @@ void App::drawHud() {
         if (const float dark = darkness(); dark > 0) gameHud.art.rect({0, 0}, {gameHud.art.width(), 1080}, {0, 0, 0, dark});
         if (!rhythm) hudGame();
         hudTop();
-        drawNetNames();
         gameHud.drawVersion(options.version);
         hudChat();
         if (valid[ActScoreboard]) hudBoard();
@@ -176,6 +175,12 @@ void App::hudTop() {
         top.mine.score = s.combo;
         top.theirs.score = s.misses;
         top.clock = std::ceil(s.left);
+    } else if (program.net.active() && program.net.roomMode() == net::RoomMode::TeamDuel) {
+        const auto& rc = program.net.roomConfig();
+        const bool isAtt = program.net.localTeam() == 1;
+        top.mine.score = isAtt ? rc.scoreA : rc.scoreB;
+        top.theirs.score = isAtt ? rc.scoreB : rc.scoreA;
+        top.role = isAtt ? GameHud::Role::Attacker : GameHud::Role::Defender;
     } else {
         top.mine.score = drill ? drill->number() : scoreboard.kills;
         if (drill && drill->wait() > 0) top.clock = std::ceil(drill->wait());

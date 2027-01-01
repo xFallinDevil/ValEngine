@@ -234,7 +234,7 @@ private:
     void joinPrivateRoom(const std::string& target);
     void leavePrivateRoom();
     void netPlayerShot(const std::vector<Bullet>& bullets, const std::vector<Hit>& hits);
-    void drawNetNames();
+    void netRespawn();
     void privateRoomRows();
 
     // menu/buy_menu.cpp: only changes the weapon

@@ -98,6 +98,10 @@ void App::backToStart() {
 }
 
 void App::respawn() {
+    if (program.net.active()) {
+        netRespawn();
+        return;
+    }
     backToStart();
     life = kFullLife;
     resetParts();
