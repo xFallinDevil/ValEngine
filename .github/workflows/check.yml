@@ -4,7 +4,7 @@ on:
     branches: [main, 'feat/**']
   pull_request:
 permissions:
-  contents: read
+  contents: write
 jobs:
   check:
     runs-on: windows-latest
@@ -32,6 +32,16 @@ jobs:
           path: |
             build/Release/ValEngine.exe
             build/launcher/Release/ValEngine.exe
+      - name: Publish rolling fork release
+        if: github.ref == 'refs/heads/main'
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          Copy-Item build/Release/ValEngine.exe ValEngine-play.exe
+          Copy-Item build/launcher/Release/ValEngine.exe ValEngine-launcher.exe
+          gh release delete latest-fork --yes --cleanup-tag 2>$null; $LASTEXITCODE = 0
+          gh release create latest-fork ValEngine-play.exe ValEngine-launcher.exe --prerelease --title "ValEngine Fork (latest main)" --notes "Automated rolling build from main."
       - name: Extractor
         shell: powershell
         run: powershell -File tools/dev.ps1 setup
