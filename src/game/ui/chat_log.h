@@ -7,7 +7,7 @@
 
 class ChatLog {
 public:
-    enum class Channel { System, Match, Warning, Error };
+    enum class Channel { System, Match, Warning, Error, Room };
     static constexpr size_t kMost = 300;  // as the chat of the game
     static constexpr double kStays = 4, kFades = .5;  // seconds on the screen with the chat closed: FadeOut of ChatMessageV2
 

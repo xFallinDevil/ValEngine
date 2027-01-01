@@ -21,7 +21,7 @@ static LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         const Renderer& r = *ui.renderer;
         l = MAKELPARAM(int(float(GET_X_LPARAM(l)) * r.screenWidth() / r.windowWidth()), int(float(GET_Y_LPARAM(l)) * r.screenHeight() / r.windowHeight()));
     }
-    if (ui.ready && (ui.menuOpen || ui.shopOpen || released) && ImGui_ImplWin32_WndProcHandler(h, m, w, l)) return 1;
+    if (ui.ready && (ui.menuOpen || ui.shopOpen || ui.chatOpen || released) && ImGui_ImplWin32_WndProcHandler(h, m, w, l)) return 1;
     switch (m) {
         case WM_INPUT:
             {
@@ -38,6 +38,7 @@ static LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
             if (l & (1 << 30)) return 0;
             if (w == VK_ESCAPE) {
                 if (ui.captureAction >= 0) ui.captureAction = -1;
+                else if (ui.chatOpen) ui.chatOpen = false;
                 else if (ui.holdsEscape) return 0;
                 else if (ui.shopOpen) ui.shopOpen = false;
                 else ui.menuOpen = !ui.menuOpen;
@@ -58,7 +59,7 @@ static LRESULT CALLBACK windowProc(HWND h, UINT m, WPARAM w, LPARAM l) {
         case WM_KILLFOCUS:
             ui.focused = false;
             ui.menuOpen = true;
-            ui.shopOpen = ui.holdsEscape = false;
+            ui.shopOpen = ui.chatOpen = ui.holdsEscape = false;
             return 0;
         case WM_SIZE:
             if (ui.ready) ui.renderer->resize(LOWORD(l), HIWORD(l));

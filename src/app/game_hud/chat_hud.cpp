@@ -20,6 +20,7 @@ namespace {
             case ChatLog::Channel::Match: return {.3255f, .5647f, .702f};
             case ChatLog::Channel::Warning: return {1, .3438f, .9331f};
             case ChatLog::Channel::Error: return {.8714f, .107f, .0953f};
+            case ChatLog::Channel::Room: return {.188f, .863f, .643f};
             default: return {1, .7529f, .2353f};
         }
     }
@@ -93,12 +94,13 @@ namespace {
 
 void GameHud::scrollChat(float notches) { chatScroll_ = std::max(0.f, chatScroll_ + notches * 40); }
 
-void GameHud::drawChat(const ChatLog& chat, bool open, bool popups, const std::string& hint) {
+bool GameHud::drawChat(const ChatLog& chat, bool open, bool popups, const std::string& hint,
+                       char* inputBuf, size_t inputSize, bool* focusInput, std::string* submitted) {
     // on a screen that is not 16:9 the life comes closer to the corner: the chat goes over it
     const float up = kLeft + kWidth > art.width() / 2 - kLifeLeft ? kLifeTall : 0, top = kTop - up, bottom = kBottom - up;
     const float end = bottom - kBar - (open ? kFooter : 0);  // the place of the bar stays empty while closed: the messages never jump
     if (!open) chatScroll_ = 0;
-    if (!open && !popups) return;
+    if (!open && !popups) return false;
     const float unit = ImGui::GetIO().DisplaySize.y / 1080;
     const Pen bold{art, HudArt::Medium, unit}, plain{art, HudArt::Regular, unit};
     const float row = plain.row();
@@ -127,13 +129,48 @@ void GameHud::drawChat(const ChatLog& chat, bool open, bool popups, const std::s
             write(art, plain, {kLeft + kBefore + (k ? 0 : taken), y + kAbove + kLift + row * float(k)}, rows[k], kWords.faded(alpha));
     }
     list->PopClipRect();
-    if (!open) return;
+    if (!open) return false;
     if (whole && chatScroll_ > 0) chatScroll_ = std::max(0.f, chatScroll_ - std::max(0.f, y - top));
     const float bar = bottom - kBar;
     art.rect({kLeft, bar}, {kWidth, kBar}, kBarBack);
-    const std::string name = ChatLog::name(ChatLog::Channel::System);
+    const std::string name = ChatLog::name(ChatLog::Channel::Room);
     const ImVec2 size = art.measure(HudArt::Regular, 12, name);
-    art.text(HudArt::Regular, 12, {kLeft + kBefore, bar + (kBar - size.y) / 2}, name, colorOf(ChatLog::Channel::System));
-    art.text(HudArt::Regular, 12, {kLeft + kBefore + 10 + size.x, bar + (kBar - size.y) / 2}, hint, kHint);
+    art.text(HudArt::Regular, 12, {kLeft + kBefore, bar + (kBar - size.y) / 2}, name, colorOf(ChatLog::Channel::Room));
+    bool entered = false;
+    if (inputBuf && inputSize > 0) {
+        const float inputX = (kLeft + kBefore + 10 + size.x) * unit;
+        const float inputY = bar * unit;
+        const float inputW = std::max(40.f, (kWidth - kBefore - 10 - size.x - 30) * unit);
+        const float inputH = kBar * unit;
+        ImGui::SetNextWindowPos({inputX, inputY});
+        ImGui::SetNextWindowSize({inputW, inputH});
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {0, std::max(0.f, (inputH - ImGui::GetTextLineHeight()) * 0.5f)});
+        ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, {4, 0});
+        ImGui::PushStyleColor(ImGuiCol_WindowBg, {0, 0, 0, 0});
+        ImGui::PushStyleColor(ImGuiCol_FrameBg, {0, 0, 0, 0});
+        ImGui::PushStyleColor(ImGuiCol_Text, {1, 1, 1, 1});
+        ImGui::PushStyleColor(ImGuiCol_TextDisabled, {kHint.r, kHint.g, kHint.b, 1});
+        const ImGuiWindowFlags flags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings
+            | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollbar;
+        if (ImGui::Begin("##chat_input_win", nullptr, flags)) {
+            if (focusInput && *focusInput) {
+                ImGui::SetKeyboardFocusHere();
+                *focusInput = false;
+            }
+            ImGui::SetNextItemWidth(inputW);
+            entered = ImGui::InputTextWithHint("##chat_input", hint.c_str(), inputBuf, inputSize,
+                ImGuiInputTextFlags_EnterReturnsTrue);
+            if (entered && submitted) {
+                *submitted = inputBuf;
+                inputBuf[0] = '\0';
+            }
+        }
+        ImGui::End();
+        ImGui::PopStyleColor(4);
+        ImGui::PopStyleVar(2);
+    } else {
+        art.text(HudArt::Regular, 12, {kLeft + kBefore + 10 + size.x, bar + (kBar - size.y) / 2}, hint, kHint);
+    }
     art.image(art.find("chat_arrow"), {kLeft + kWidth - 27, bar + 4}, {24, 24}, {}, true, true);  // upside down while open
+    return entered;
 }

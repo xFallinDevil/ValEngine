@@ -99,7 +99,8 @@ public:
     void drawUse(int key, const std::string& what, bool ready, const std::function<ImVec2(ImVec2)>& place);
     void drawTop(const Top& top);
     void drawBoard(const Board& board);
-    void drawChat(const ChatLog& chat, bool open, bool popups, const std::string& hint);  // popups: what comes while closed; hint: in the bar
+    bool drawChat(const ChatLog& chat, bool open, bool popups, const std::string& hint,
+                  char* inputBuf = nullptr, size_t inputSize = 0, bool* focusInput = nullptr, std::string* submitted = nullptr);  // returns true if Enter pressed
     void scrollChat(float notches);  // up, to what is older
     void drawVersion(const std::string& version);  // in the corner; it can be empty
     void drawOutcome(const Outcome& outcome);
