@@ -38,10 +38,16 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          Copy-Item build/Release/ValEngine.exe ValEngine-play.exe
-          Copy-Item build/launcher/Release/ValEngine.exe ValEngine-launcher.exe
-          gh release delete latest-fork --yes --cleanup-tag 2>$null; $LASTEXITCODE = 0
-          gh release create latest-fork ValEngine-play.exe ValEngine-launcher.exe --prerelease --title "ValEngine Fork (latest main)" --notes "Automated rolling build from main."
+          $ErrorActionPreference = 'Continue'
+          Copy-Item build/Release/ValEngine.exe ValEngine-play.exe -Force
+          Copy-Item build/launcher/Release/ValEngine.exe ValEngine-launcher.exe -Force
+          gh release view latest-fork 2>$null | Out-Null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload latest-fork ValEngine-play.exe ValEngine-launcher.exe --clobber
+          } else {
+            gh release create latest-fork ValEngine-play.exe ValEngine-launcher.exe --prerelease --title "ValEngine Fork (latest main)" --notes "Automated rolling build from main."
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Extractor
         shell: powershell
         run: powershell -File tools/dev.ps1 setup
