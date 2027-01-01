@@ -1,7 +1,7 @@
 name: Check
 on:
   push:
-    branches: [main]
+    branches: [main, 'feat/**']
   pull_request:
 permissions:
   contents: read
@@ -25,6 +25,13 @@ jobs:
       - name: Test
         shell: powershell
         run: powershell -File tools/dev.ps1 test
+      - name: Upload ValEngine binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: valengine-win64
+          path: |
+            build/Release/ValEngine.exe
+            build/launcher/Release/ValEngine.exe
       - name: Extractor
         shell: powershell
         run: powershell -File tools/dev.ps1 setup
