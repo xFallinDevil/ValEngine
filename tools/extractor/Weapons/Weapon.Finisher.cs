@@ -21,7 +21,7 @@ using CUE4Parse.UE4.Objects.UObject;
 //   WeaponEffects (0 points, Effects.Write, 0 glows, 0 variants);
 //   SaveSounds.
 sealed partial class Weapon {
-    static int ChromaVariantIndex(string? chroma) {
+    public static int ChromaVariantIndex(string? chroma) {
         if (string.IsNullOrEmpty(chroma)) return 0;
         var b = Brief(chroma);
         var m = System.Text.RegularExpressions.Regex.Match(b, @"_v(\d+)_", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
@@ -112,24 +112,118 @@ sealed partial class Weapon {
         return Sequence(pkg);
     }
 
-    public static int ConvertFinisher(DefaultFileProvider game, string output, string chroma, string level) {
-        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
-        var fxc = FindFinisherFxc(game, chroma, level);
-        var tmp = output + ".parcial";
-        if (fxc == null) {
-            using (var f = new BinaryWriter(File.Create(tmp))) {
-                f.Write("TRFp"u8);
-                f.Write(0);
+    public static string FinisherSafeKey(string s) {
+        var b = Brief(s);
+        var sb = new StringBuilder(b.Length);
+        foreach (var c in b)
+            if (char.IsAsciiLetterOrDigit(c) || c == '_' || c == '-') sb.Append(c);
+        return sb.ToString();
+    }
+
+    public static string? ResolveFinisherFxc(DefaultFileProvider game, string chroma, string level) =>
+        FindFinisherFxc(game, chroma, level);
+
+    public static Dictionary<string, string> ReadFinisherIndex(string dataFolder) {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        var path = Path.Combine(dataFolder, "finishers", "index.txt");
+        if (!File.Exists(path)) return map;
+        foreach (var line in File.ReadAllLines(path)) {
+            var tab = line.IndexOf('\t');
+            if (tab <= 0) continue;
+            map[line[..tab]] = line[(tab + 1)..];
+        }
+        return map;
+    }
+
+    public static void WriteFinisherIndex(string dataFolder, Dictionary<string, string> map) {
+        var dir = Path.Combine(dataFolder, "finishers");
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "index.txt");
+        var tmp = $"{path}.{Environment.ProcessId}.tmp";
+        var lines = map.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase).Select(kv => $"{kv.Key}\t{kv.Value}");
+        File.WriteAllLines(tmp, lines);
+        for (var i = 0; i < 5; i++) {
+            try { File.Move(tmp, path, true); return; } catch (IOException) { Thread.Sleep(50); }
+        }
+        File.Move(tmp, path, true);
+    }
+
+    public static void UpsertFinisherIndex(string dataFolder, string chromaKey, string stem) {
+        var map = ReadFinisherIndex(dataFolder);
+        map[chromaKey] = stem;
+        WriteFinisherIndex(dataFolder, map);
+    }
+
+    public static int BuildFinisherIndex(DefaultFileProvider game, string dataFolder) {
+        var map = ReadFinisherIndex(dataFolder);
+        var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var wName in All.Select(x => x.Name).Append("Knife")) {
+            var list = Path.Combine(dataFolder, wName + ".skins");
+            if (!File.Exists(list)) new Weapon(game, wName).Catalog(list);
+            foreach (var c in File.ReadAllLines(list).Select(x => x.Split('\t')).Where(x => x.Length >= 3)) {
+                var key = FinisherSafeKey(c[1]);
+                if (string.IsNullOrEmpty(key)) continue;
+                if (wName == "Knife" || !Extract.IsAnimatedLevel(c[2])) {
+                    map[key] = "none";
+                    continue;
+                }
+                var fxc = FindFinisherFxc(game, c[1], c[2]);
+                if (fxc != null) {
+                    var stem = FinisherSafeKey(fxc);
+                    map[key] = stem;
+                    unique.Add(stem);
+                } else {
+                    map[key] = "none";
+                }
             }
-            File.Move(tmp, output, true);
+        }
+        WriteFinisherIndex(dataFolder, map);
+        Log.Step("Finisher index", $"{map.Count} skins mapped to {unique.Count} unique finisher blueprints");
+        return 0;
+    }
+
+    public static int ConvertFinisherMapped(DefaultFileProvider game, string dataFolder, string chroma, string level) {
+        var chromaKey = FinisherSafeKey(chroma);
+        if (string.IsNullOrEmpty(chromaKey)) return 0;
+        var fxc = FindFinisherFxc(game, chroma, level);
+        if (fxc == null) {
+            UpsertFinisherIndex(dataFolder, chromaKey, "none");
             Log.Step("Finisher", $"none for {Brief(chroma)}");
             return 0;
         }
+        var stem = FinisherSafeKey(fxc);
+        var target = Path.Combine(dataFolder, "finishers", stem + ".fin");
+        if (!Extract.IsReady(target, "TRFp")) {
+            var rc = ConvertFinisherFxc(game, target, fxc, ChromaVariantIndex(chroma));
+            if (rc != 0) return rc;
+            Versions.Done(target);
+        }
+        UpsertFinisherIndex(dataFolder, chromaKey, stem);
+        return 0;
+    }
 
+    public static int ConvertFinisher(DefaultFileProvider game, string output, string chroma, string level) {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
+        var fxc = FindFinisherFxc(game, chroma, level);
+        if (fxc == null) {
+            var tmpEmpty = $"{output}.{Environment.ProcessId}.parcial";
+            using (var f = new BinaryWriter(File.Create(tmpEmpty))) {
+                f.Write("TRFp"u8);
+                f.Write(0);
+            }
+            File.Move(tmpEmpty, output, true);
+            Log.Step("Finisher", $"none for {Brief(chroma)}");
+            return 0;
+        }
+        return ConvertFinisherFxc(game, output, fxc, ChromaVariantIndex(chroma));
+    }
+
+    public static int ConvertFinisherFxc(DefaultFileProvider game, string output, string fxc, int variant = 0) {
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(output))!);
+        var tmp = $"{output}.{Environment.ProcessId}.parcial";
         Log.Step("Finisher found", fxc);
         var wObj = new Weapon(game);
         wObj.mats.Largest = 1024;
-        var variant = ChromaVariantIndex(chroma);
         var part = new Effects(game, variant);
         var addedPs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var sounds = new List<string>();

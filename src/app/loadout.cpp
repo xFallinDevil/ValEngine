@@ -147,6 +147,7 @@ void App::startWeapons() {
     hasWeapons = !options.map.empty() && weapon.init(renderer, weaponError);
     if (!hasWeapons) return;
     finisher.init(renderer, finisherError);
+    loadFinisherIndex();
     if (!test.on) readSavedLoadout();
     else if (findWeapon(test.weapon))
         wantedWeapon = test.weapon;
@@ -331,7 +332,12 @@ void App::pollReaders() {
     if (extracting == 0 && isTime(extractionChecked, time)) {
         extracting = extractor.check();
         progress(extractor.log(), extraction);
-        if (extracting == 1) skins.clear();
+        if (extracting == 1) {
+            skins.clear();
+            mapsRead = 0;
+            loadFinisherIndex();
+            syncActiveFinisher();
+        }
     }
     if (request.reading && isTime(readChecked, time, .1)) {
         const int r = reader.check();
@@ -426,6 +432,17 @@ static std::string finisherSafeKey(const std::string& color) {
     return out;
 }
 
+void App::loadFinisherIndex() {
+    finisherIndex.clear();
+    std::ifstream f(dataFolder / L"finishers" / L"index.txt");
+    for (std::string l; std::getline(f, l);) {
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        const size_t tab = l.find('\t');
+        if (tab == std::string::npos || tab == 0) continue;
+        finisherIndex[l.substr(0, tab)] = l.substr(tab + 1);
+    }
+}
+
 void App::syncActiveFinisher() {
     if (!finisher.isReady()) return;
     if (hand == 2 || abilityInHand()) {
@@ -447,26 +464,50 @@ void App::requestFinisher(const Skin* skin) {
         finisher.select("");
         return;
     }
-    const std::string key = finisherSafeKey(skin->color);
-    if (key.empty()) return;
-    finisherKey = key;
-    if (finisher.select(key)) return;
+    const std::string chromaKey = finisherSafeKey(skin->color);
+    if (chromaKey.empty()) return;
     const std::filesystem::path dir = dataFolder / L"finishers";
-    const std::filesystem::path file = dir / (std::wstring(key.begin(), key.end()) + L".fin");
-    if (isCurrent(file, FinisherPlayer::kVersion)) {
-        finisher.load(renderer.dev(), file.wstring(), key, bots.skeleton.names.size());
-        return;
+
+    // Look up deduplicated blueprint stem in data/finishers/index.txt first
+    if (const auto idx = finisherIndex.find(chromaKey); idx != finisherIndex.end()) {
+        const std::string& stem = idx->second;
+        if (stem.empty() || stem == "none") {
+            finisherKey.clear();
+            finisher.select("");
+            return;
+        }
+        finisherKey = stem;
+        if (finisher.select(stem)) return;
+        const std::filesystem::path file = dir / (std::wstring(stem.begin(), stem.end()) + L".fin");
+        if (isCurrent(file, FinisherPlayer::kVersion)) {
+            finisher.load(renderer.dev(), file.wstring(), stem, bots.skeleton.names.size());
+            return;
+        }
+    } else {
+        // Fallback to any legacy per-skin .fin already on disk
+        if (finisher.select(chromaKey)) {
+            finisherKey = chromaKey;
+            return;
+        }
+        const std::filesystem::path legacy = dir / (std::wstring(chromaKey.begin(), chromaKey.end()) + L".fin");
+        if (isCurrent(legacy, FinisherPlayer::kVersion)) {
+            finisherKey = chromaKey;
+            finisher.load(renderer.dev(), legacy.wstring(), chromaKey, bots.skeleton.names.size());
+            return;
+        }
     }
+
     // Clear active pack immediately so the previous skin's finisher never plays while the new one extracts
+    finisherKey.clear();
     finisher.select("");
     if (test.on) return;
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
     if (!readingFinisher) {
-        finisherLoading = key;
-        readingFinisher = finisherReader.init({"finisher", textOf(file), skin->color, skin->level});
-    } else if (finisherLoading != key) {
-        pendingFinisher = PendingFinisher{key, textOf(file), skin->color, skin->level};
+        finisherLoading = chromaKey;
+        readingFinisher = finisherReader.init({"finisher-map", textOf(dataFolder), skin->color, skin->level});
+    } else if (finisherLoading != chromaKey) {
+        pendingFinisher = PendingFinisher{chromaKey, skin->color, skin->level};
     }
 }
 
@@ -475,24 +516,35 @@ void App::pollFinisher() {
         const int r = finisherReader.check();
         if (r) readingFinisher = false;
         if (r == 1 && !finisherLoading.empty()) {
-            const std::filesystem::path file = dataFolder / L"finishers" / (std::wstring(finisherLoading.begin(), finisherLoading.end()) + L".fin");
-            if (isCurrent(file, FinisherPlayer::kVersion)) {
-                finisher.load(renderer.dev(), file.wstring(), finisherLoading, bots.skeleton.names.size());
-                // Keep active selection aligned with whichever weapon/skin is currently in hand
-                if (finisherLoading != finisherKey) finisher.select(finisherKey);
+            loadFinisherIndex();
+            if (const auto idx = finisherIndex.find(finisherLoading); idx != finisherIndex.end()
+                && !idx->second.empty() && idx->second != "none") {
+                const std::string& stem = idx->second;
+                const std::filesystem::path file = dataFolder / L"finishers" / (std::wstring(stem.begin(), stem.end()) + L".fin");
+                if (isCurrent(file, FinisherPlayer::kVersion))
+                    finisher.load(renderer.dev(), file.wstring(), stem, bots.skeleton.names.size());
             }
+            syncActiveFinisher();
         }
         if (!readingFinisher && pendingFinisher) {
             const PendingFinisher next = *pendingFinisher;
             pendingFinisher.reset();
-            const std::filesystem::path file = dataFolder / L"finishers" / (std::wstring(next.key.begin(), next.key.end()) + L".fin");
-            if (isCurrent(file, FinisherPlayer::kVersion)) {
-                finisher.load(renderer.dev(), file.wstring(), next.key, bots.skeleton.names.size());
-                if (next.key != finisherKey) finisher.select(finisherKey);
-            } else {
-                finisherLoading = next.key;
-                readingFinisher = finisherReader.init({"finisher", next.file, next.color, next.level});
+            if (const auto idx = finisherIndex.find(next.chromaKey); idx != finisherIndex.end()) {
+                const std::string& stem = idx->second;
+                if (!stem.empty() && stem != "none") {
+                    const std::filesystem::path file = dataFolder / L"finishers" / (std::wstring(stem.begin(), stem.end()) + L".fin");
+                    if (isCurrent(file, FinisherPlayer::kVersion)) {
+                        finisher.load(renderer.dev(), file.wstring(), stem, bots.skeleton.names.size());
+                        syncActiveFinisher();
+                        return;
+                    }
+                } else {
+                    syncActiveFinisher();
+                    return;
+                }
             }
+            finisherLoading = next.chromaKey;
+            readingFinisher = finisherReader.init({"finisher-map", textOf(dataFolder), next.color, next.level});
         }
     }
 }

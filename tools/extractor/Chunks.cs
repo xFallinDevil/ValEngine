@@ -50,10 +50,19 @@ static class Chunks {
 
     [ThreadStatic] static IntPtr cachedCompressor;
     [ThreadStatic] static byte[]? cachedLeftover;
+    [ThreadStatic] static bool compUnavailable;
 
     static bool GetCompressor(out IntPtr h, out byte[] leftover) {
+        if (compUnavailable) {
+            h = IntPtr.Zero;
+            leftover = [];
+            return false;
+        }
         if (cachedCompressor == IntPtr.Zero) {
-            if (!CreateCompressor(Type, 0, out cachedCompressor)) {
+            bool ok = false;
+            try { ok = CreateCompressor(Type, 0, out cachedCompressor); } catch { ok = false; }
+            if (!ok) {
+                compUnavailable = true;
                 h = IntPtr.Zero;
                 leftover = [];
                 return false;
@@ -69,7 +78,7 @@ static class Chunks {
         var b = File.ReadAllBytes(file);
         if (b.Length < 8 || b.AsSpan(4, 4).SequenceEqual("JUNT"u8)) return;
 
-        if (!GetCompressor(out var h, out var leftover)) return;
+        var hasComp = GetCompressor(out var h, out var leftover);
         var list = new List<(byte[] Id, int N)>();
         Span<byte> hashBuf = stackalloc byte[32];
         for (int ini = 4, i = 4; ini < b.Length; ini = i) {
@@ -92,14 +101,14 @@ static class Chunks {
             Directory.CreateDirectory(folder);
             var tmp = $"{target}.{Environment.ProcessId}";
             using (var f = File.Create(tmp))
-                if (Compress(h, ref p[0], (nuint)p.Length, leftover, (nuint)leftover.Length, out var gave)
+                if (hasComp && Compress(h, ref p[0], (nuint)p.Length, leftover, (nuint)leftover.Length, out var gave)
                     && gave < (nuint)p.Length)
                     f.Write(leftover, 0, (int)gave);
                 else f.Write(p);
             // another worker stored the same chunk before
             try { File.Move(tmp, target); } catch (IOException) when (File.Exists(target)) { File.Delete(tmp); }
         }
-        var isNew = file + ".parcial";
+        var isNew = $"{file}.{Environment.ProcessId}.parcial";
         using (var w = new BinaryWriter(File.Create(isNew))) {
             w.Write(b, 0, 4);
             w.Write("JUNT"u8);

@@ -101,6 +101,7 @@ private:
     void pollHands();
     const char* agentName() const;
     void connectImpacts();
+    void loadFinisherIndex();
     void requestFinisher(const Skin* skin);
     void syncActiveFinisher();
     void pollFinisher();
@@ -452,8 +453,9 @@ private:
     Impacts impacts;
     FinisherPlayer finisher;
     std::string finisherError, finisherKey, finisherLoading;
+    std::map<std::string, std::string> finisherIndex;  // chromaSafeKey -> deduplicated blueprint stem (or "none")
     struct PendingFinisher {
-        std::string key, file, color, level;
+        std::string chromaKey, color, level;
     };
     std::optional<PendingFinisher> pendingFinisher;
     GameReader finisherReader;

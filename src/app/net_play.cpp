@@ -307,11 +307,15 @@ void App::pollNet() {
             case net::RoomEvent::Kind::Finisher: {
                 const auto& f = ev.finisher;
                 if (!level.isMenu && finisher.isReady()) {
-                    if (!f.finisherId.empty() && !finisher.select(f.finisherId)) {
+                    std::string id = f.finisherId;
+                    if (const auto idx = finisherIndex.find(id);
+                        idx != finisherIndex.end() && !idx->second.empty() && idx->second != "none")
+                        id = idx->second;
+                    if (!id.empty() && !finisher.select(id)) {
                         const std::filesystem::path file = dataFolder / L"finishers"
-                            / (std::wstring(f.finisherId.begin(), f.finisherId.end()) + L".fin");
+                            / (std::wstring(id.begin(), id.end()) + L".fin");
                         if (isCurrent(file, FinisherPlayer::kVersion))
-                            finisher.load(renderer.dev(), file.wstring(), f.finisherId, bots.skeleton.names.size());
+                            finisher.load(renderer.dev(), file.wstring(), id, bots.skeleton.names.size());
                     }
                     if (finisher.hasFinisher()) {
                         for (size_t i = 0; i < netRemoteIds.size() && i < bots.list.size(); i++) {

@@ -121,13 +121,13 @@ void App::collectionGrid() {
     collectionReading({x, 530}, last);
 }
 
-// Reading every skin at once, so that changing them is instant, and deleting what was read.
+// Pre-caching maps, animated skins, and deduplicated finishers, or deleting cached skins.
 void App::collectionReading(ImVec2 at, float wide) {
     HudArt& art = kit.art;
-    const ImVec2 size{wide, 52};
+    const ImVec2 size{wide, 46};
     if (extracting == 0) {
         const float part = extraction.total ? float(extraction.doneCount) / float(extraction.total) : 0;
-        std::string now = extraction.total ? std::to_string(extraction.doneCount) + " of " + std::to_string(extraction.total) + " skins" : "Listing the skins";
+        std::string now = extraction.total ? std::to_string(extraction.doneCount) + " of " + std::to_string(extraction.total) + " cached" : "Scanning maps, skins & finishers";
         if (extraction.seconds > 60) now += ", " + std::to_string(extraction.seconds / 60) + " min left";
         if (kit.button("STOP READING", at, size)) {
             extractor.stop();
@@ -139,17 +139,22 @@ void App::collectionReading(ImVec2 at, float wide) {
         art.text(HudArt::Regular, 9.75f, {at.x, at.y + 12}, kit.shortened(HudArt::Regular, 9.75f, now, wide), MenuKit::cream(.75f));
         art.text(HudArt::Regular, 9, {at.x, at.y + 36}, kit.shortened(HudArt::Regular, 9, extraction.name, wide), MenuKit::cream(.5f));
     } else {
-        if (kit.button("READ ALL SKINS", at, size) || std::exchange(test.download, false)) {
+        if (kit.button("PRE-CACHE ALL", at, size)) {
+            extraction = {};
+            extracting = extractor.init({"precache", textOf(dataFolder)}) ? 0 : 2;
+        }
+        at.y += size.y + 8;
+        if (kit.button("READ ALL SKINS", at, size, MenuKit::Look::Plain) || std::exchange(test.download, false)) {
             extraction = {};
             extracting = extractor.init({"all", textOf(dataFolder)}) ? 0 : 2;
         }
-        at.y += size.y + 10;
+        at.y += size.y + 8;
         if (kit.button("DELETE SKINS READ", at, size, MenuKit::Look::Plain, !request.reading)) kit.ask("delete skins");
         const std::string text = !weaponNotice.empty() ? weaponNotice : extracting == 1
-            ? std::to_string(extraction.doneCount) + " of " + std::to_string(extraction.total) + " skins are ready." + (extraction.failures ? " Some failed: see extraction.log in the data folder." : "")
-            : extracting == 2 ? "The reading stopped. Read again to go on from where it was."
-            : "A skin is read from your VALORANT when you equip it. Reading all of them makes it instant, and takes 30 to 40 GB and about one hour.";
-        kit.paragraph(HudArt::Regular, 9.75f, {at.x, at.y + size.y + 16}, wide, text, MenuKit::cream(.6f));
+            ? std::to_string(extraction.doneCount) + " of " + std::to_string(extraction.total) + " items ready." + (extraction.failures ? " Some failed: see extraction.log in the data folder." : "")
+            : extracting == 2 ? "The reading stopped. Click again to resume where it left off."
+            : "Pre-Cache extracts all maps, all animated & finisher skins for every weapon, and deduplicated finishers so switching is instant.";
+        kit.paragraph(HudArt::Regular, 9.5f, {at.x, at.y + size.y + 14}, wide, text, MenuKit::cream(.6f));
     }
     if (kit.confirm("delete skins", "DELETE THE SKINS READ",
         "Deletes the skins of all weapons and of the melee from this PC. Each one is read again when you equip it, and everything goes back to the standard look. Maps, bots, kill banners and your settings stay.", "DELETE"))

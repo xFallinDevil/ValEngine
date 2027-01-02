@@ -10,7 +10,15 @@ static class Extract {
     static readonly (string Folder, string Where)[] Originals = [("knives", "/Equippables/Melee/"),
         ("buddies", "/Equippables/Buddies/")];
 
-    static bool IsReady(string file, string mark) {
+    public static readonly string[] AllMaps = ["Ascent", "Bonsai", "Triad", "Duality", "Port", "Foxtrot", "Canyon",
+        "Pitt", "Jam", "Juliett", "Infinity", "Rook", "Plummet"];
+
+    static readonly System.Text.RegularExpressions.Regex AnimatedLevelRx =
+        new(@"_Lv([2-9]|\d{2,})_", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    public static bool IsAnimatedLevel(string level) => !string.IsNullOrEmpty(level) && AnimatedLevelRx.IsMatch(level);
+
+    public static bool IsReady(string file, string mark) {
         if (!File.Exists(file) || !Versions.IsCurrent(file)) return false;
         using var f = File.OpenRead(file);
         var m = new byte[4];
@@ -77,11 +85,130 @@ static class Extract {
         }
         var file = Path.Combine(cache, "extract_queue.txt");
         File.WriteAllLines(file, tasks);
+        return RunQueue(cache, tasks, total, doneCount, Workers());
+    }
+
+    public static int Precache(DefaultFileProvider p, string cache, string[] flags) {
+        cache = Path.GetFullPath(cache);
+        Directory.CreateDirectory(cache);
+        Directory.CreateDirectory(Path.Combine(cache, "skins"));
+        Directory.CreateDirectory(Path.Combine(cache, "finishers"));
+
+        bool doMaps = true, doSkins = true, doFinishers = true, includeLv1 = false;
+        HashSet<string>? weaponFilter = null;
+        int workers = Workers();
+        for (var i = 0; i < flags.Length; i++) {
+            var a = flags[i].ToLowerInvariant();
+            if (a == "--no-maps") doMaps = false;
+            else if (a == "--no-skins") doSkins = false;
+            else if (a == "--no-finishers") doFinishers = false;
+            else if (a == "--maps-only") { doMaps = true; doSkins = false; doFinishers = false; }
+            else if (a == "--finishers-only") { doMaps = false; doSkins = false; doFinishers = true; }
+            else if (a == "--skins-only") { doMaps = false; doSkins = true; doFinishers = false; }
+            else if (a == "--all-skins") includeLv1 = true;
+            else if (a == "--weapons" && i + 1 < flags.Length)
+                weaponFilter = flags[++i].Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                    .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            else if (a == "--workers" && i + 1 < flags.Length && int.TryParse(flags[++i], out var w) && w > 0)
+                workers = Math.Clamp(w, 1, 12);
+        }
+
+        var tasks = new List<string>();
+        int total = 0, doneCount = 0;
+
+        if (doMaps) {
+            total++;
+            if (IsReady(Path.Combine(cache, "Sky.map"), "TRMb")) doneCount++;
+            else tasks.Add("map\tSky");
+            foreach (var code in AllMaps) {
+                var prefix = $"ShooterGame/Content/Maps/{code}/";
+                if (!p.Files.Keys.Any(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))) continue;
+                total++;
+                if (IsReady(Path.Combine(cache, code + ".map"), "TRMb")) doneCount++;
+                else tasks.Add($"map\t{code}");
+            }
+        }
+
+        var weapons = Weapon.All.Select(x => x.Name).Append("Knife")
+            .Where(w => weaponFilter == null || weaponFilter.Contains(w)).ToList();
+
+        var finIndex = Weapon.ReadFinisherIndex(cache);
+        var uniqueFinishers = new Dictionary<string, (string Fxc, int Variant)>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var wName in weapons) {
+            var list = Path.Combine(cache, wName + ".skins");
+            if (!File.Exists(list)) new Weapon(p, wName).Catalog(list);
+            if (doSkins) {
+                total++;
+                if (IsReady(Path.Combine(cache, wName + ".weapon"), "TRAm")) doneCount++;
+                else tasks.Add($"weapon\t{wName}");
+            }
+            foreach (var c in File.ReadAllLines(list).Select(x => x.Split('\t')).Where(x => x.Length >= 3)) {
+                var chroma = c[1];
+                var level = c[2];
+                var animated = IsAnimatedLevel(level);
+                var chromaKey = Weapon.FinisherSafeKey(chroma);
+                bool hasFin = false;
+
+                if (doFinishers && !string.IsNullOrEmpty(chromaKey)) {
+                    if (wName == "Knife" || !animated) {
+                        if (!finIndex.ContainsKey(chromaKey)) finIndex[chromaKey] = "none";
+                    } else {
+                        var fxc = Weapon.ResolveFinisherFxc(p, chroma, level);
+                        if (fxc != null) {
+                            var stem = Weapon.FinisherSafeKey(fxc);
+                            finIndex[chromaKey] = stem;
+                            hasFin = true;
+                            if (!uniqueFinishers.ContainsKey(stem))
+                                uniqueFinishers[stem] = (fxc, Weapon.ChromaVariantIndex(chroma));
+                        } else {
+                            finIndex[chromaKey] = "none";
+                        }
+                    }
+                }
+
+                if (doSkins && (includeLv1 || animated || hasFin)) {
+                    total++;
+                    var skinOut = Path.Combine(cache, "skins", chroma[(chroma.LastIndexOf('/') + 1)..] + ".weapon");
+                    if (IsReady(skinOut, "TRAt")) doneCount++;
+                    else tasks.Add($"skin\t{c[0]}\t{chroma}\t{level}");
+                }
+            }
+        }
+
+        if (doFinishers) {
+            Weapon.WriteFinisherIndex(cache, finIndex);
+            foreach (var (stem, (fxc, variant)) in uniqueFinishers.OrderBy(kv => kv.Key, StringComparer.OrdinalIgnoreCase)) {
+                total++;
+                if (IsReady(Path.Combine(cache, "finishers", stem + ".fin"), "TRFp")) doneCount++;
+                else tasks.Add($"finisher\t{stem}\t{fxc}\t{variant}");
+            }
+            Log.Step("Precache finishers", $"{uniqueFinishers.Count} unique blueprints mapped across {finIndex.Count} skins");
+        }
+
+        // Order: maps -> base weapons -> deduplicated finishers -> loadout skins -> remaining animated skins
+        var use = Path.Combine(cache, "loadout.txt");
+        var worn = File.Exists(use)
+            ? File.ReadAllLines(use).Select(l => l.Split('\t')).Where(l => l.Length == 2).Select(l => l[1]).ToHashSet()
+            : [];
+        tasks = [.. tasks.OrderBy(t =>
+            t.StartsWith("map\t") ? 0 :
+            t.StartsWith("weapon\t") ? 1 :
+            t.StartsWith("finisher\t") ? 2 :
+            t.Split('\t') is { Length: 4 } c && worn.Contains(c[2]) ? 3 : 4)];
+
+        var file = Path.Combine(cache, "extract_queue.txt");
+        File.WriteAllLines(file, tasks);
+        Log.Step("Precache queued", $"{tasks.Count} remaining ({doneCount}/{total} already cached, {workers} workers)");
+        return RunQueue(cache, tasks, total, doneCount, workers);
+    }
+
+    static int RunQueue(string cache, List<string> tasks, int total, int doneCount, int n) {
+        int failures = 0;
         var clock = Stopwatch.StartNew();
         var start = doneCount;
         var gate = new object();
         Console.WriteLine($"PROGRESS {doneCount} {total} 0 -1");
-        var n = Workers();
         var children = new List<Process>();
         for (var i = 0; i < n && tasks.Count > 0; i++) {
             var s = new ProcessStartInfo(Environment.ProcessPath!) { RedirectStandardOutput = true, UseShellExecute = false,
@@ -120,6 +247,14 @@ static class Extract {
         return 0;
     }
 
+    static bool HasDiskHeadroom(string cache) {
+        try {
+            var root = Path.GetPathRoot(Path.GetFullPath(cache));
+            if (string.IsNullOrEmpty(root)) return true;
+            return new DriveInfo(root).AvailableFreeSpace >= (2500L << 20);  // keep >= 2.5 GB free safety margin
+        } catch { return true; }
+    }
+
     public static int Worker(DefaultFileProvider p, string cache, int i, int n, int parent) {
         try {
             var owner = Process.GetProcessById(parent);
@@ -134,10 +269,26 @@ static class Extract {
         foreach (var t in File.ReadAllLines(Path.Combine(cache, "extract_queue.txt")).Where(_ => k++ % n == i)) {
             var c = t.Split('\t');
             var name = c[1];
+            if (!HasDiskHeadroom(cache)) {
+                outside.WriteLine($"FAILED\t{name}\tStopped: low disk space (<2.5 GB free)");
+                outside.Flush();
+                break;
+            }
             for (var turn = 0; ; turn++)
                 try // the app may have the file open at the time of the swap: tries again
                     {
-                    if (c[0] == "weapon") {
+                    if (c[0] == "map") {
+                        var a = Path.Combine(cache, c[1] + ".map");
+                        if (c[1] == "Sky") new Map(p, "Ascent").ConvertSky(a);
+                        else new Map(p, c[1]).ConvertAsset(a);
+                        Versions.Done(a);
+                    } else if (c[0] == "finisher") {
+                        var a = Path.Combine(cache, "finishers", c[1] + ".fin");
+                        if (!IsReady(a, "TRFp")) {
+                            Weapon.ConvertFinisherFxc(p, a, c[2], c.Length > 3 ? int.Parse(c[3]) : 0);
+                            Versions.Done(a);
+                        }
+                    } else if (c[0] == "weapon") {
                         var a = Path.Combine(cache, c[1] + ".weapon");
                         new Weapon(p, c[1]).ConvertAsset(a);
                         Shrink(a);

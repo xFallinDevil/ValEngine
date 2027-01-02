@@ -46,10 +46,7 @@ void joinChunks(Bytes& b, const std::wstring& file) {
     std::atomic<int> bad = -1;
     auto work = [&] {
         DECOMPRESSOR_HANDLE h = nullptr;
-        if (!CreateDecompressor(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &h)) {
-            bad = 0;
-            return;
-        }
+        CreateDecompressor(COMPRESS_ALGORITHM_XPRESS_HUFF, nullptr, &h);
         for (size_t i; bad < 0 && (i = turn++) < ps.size();) {
             const Part& q = ps[i];
             std::ifstream f(folder / q.name.substr(0, 2) / q.name, std::ios::binary | std::ios::ate);
@@ -62,11 +59,12 @@ void joinChunks(Bytes& b, const std::wstring& file) {
             SIZE_T gave = 0;
             bool ok = bool(f) && !c.empty();
             if (ok && c.size() == q.tam) std::memcpy(outside.data() + q.from, c.data(), q.tam);
-            else if (ok)
+            else if (ok && h)
                 ok = Decompress(h, c.data(), c.size(), outside.data() + q.from, q.tam, &gave) && gave == q.tam;
+            else ok = false;
             if (!ok) bad = int(i);
         }
-        CloseDecompressor(h);
+        if (h) CloseDecompressor(h);
     };
     std::vector<std::thread> ts;
     for (unsigned k = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 6u); k > 0; k--) ts.emplace_back(work);

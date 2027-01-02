@@ -130,8 +130,10 @@ sealed partial class Sounds(DefaultFileProvider game) {
     static readonly uint Shooter = WwiseFnv.GetHash("Shooter");  // hit sound: who fired, who took it or who spectates
     // Property ids in this Wwise version: 0 volume (dB), 2 pitch (cents), 5 bus volume, 6 gain (dB), 59 delay (s).
     object? Datum(uint id) => Node(id).Select(h => (object?)h.Data).FirstOrDefault()
-        ?? (Initial() is {} && ofInit.TryGetValue(id, out var d) ? d : null);
-    readonly Dictionary<uint, object> ofInit = [];  // the buses are only in the Init bank, which no event loads
+        ?? (Initial() is {} && cachedOfInit != null && cachedOfInit.TryGetValue(id, out var d) ? d : null);
+    static readonly object initGate = new();
+    static Dictionary<uint, float>? cachedInitial;
+    static Dictionary<uint, object>? cachedOfInit;  // the buses are only in the Init bank, which no event loads
     static float Prop(BaseHierarchy b, int id) => b.PropBundle.Props.Where(p => p.Id == id).Select(p => p.Value.f32)
         .FirstOrDefault();
     // Volume the game parameters add, at the initial value of each. The dB curve stores gain minus 1; -1 is mute.
@@ -236,18 +238,23 @@ sealed partial class Sounds(DefaultFileProvider game) {
         return g[k].To + (g[k + 1].To - g[k].To) * Shape(g[k].Interpolation.ToString(), (x - g[k].From) / (g[k + 1].From - g[k].From));
     }
     BaseHierarchy? last;  // of the last sound read
-    // Game parameters (RTPC): initial value of each, stored in the Init bank.
-    Dictionary<uint, float>? initial;
+    // Game parameters (RTPC): initial value of each, stored in the Init bank (cached once per worker process).
     Dictionary<uint, float> Initial() {
-        if (initial != null) return initial;
-        initial = [];
-        using var ar = new FWwiseArchive("Init", game.SaveAsset(game.Files.Keys.First(k => k.EndsWith("/WwiseAudio/Init.bnk"))));
-        var init = new WwiseReader(ar, new WwiseArchiveSource());
-        foreach (var r in init.GlobalSettings?.RTPCRampingParams ?? []) initial[r.RtpcId] = r.Value;
-        foreach (var h in init.Hierarchies ?? []) ofInit[h.Data.Id] = h.Data;
-        Log.Step("Init bank read",
-            $"{initial.Count} parameters, {ofInit.Count} objetos: {string.Join(' ', (init.Hierarchies ?? []).GroupBy(h => h.Type).Select(g => $"{g.Key}={g.Count()}"))}");
-        return initial;
+        if (cachedInitial != null) return cachedInitial;
+        lock (initGate) {
+            if (cachedInitial != null) return cachedInitial;
+            var initMap = new Dictionary<uint, float>();
+            var objMap = new Dictionary<uint, object>();
+            using var ar = new FWwiseArchive("Init", game.SaveAsset(game.Files.Keys.First(k => k.EndsWith("/WwiseAudio/Init.bnk"))));
+            var init = new WwiseReader(ar, new WwiseArchiveSource());
+            foreach (var r in init.GlobalSettings?.RTPCRampingParams ?? []) initMap[r.RtpcId] = r.Value;
+            foreach (var h in init.Hierarchies ?? []) objMap[h.Data.Id] = h.Data;
+            cachedOfInit = objMap;
+            cachedInitial = initMap;
+            Log.Step("Init bank read",
+                $"{initMap.Count} parameters, {objMap.Count} objetos: {string.Join(' ', (init.Hierarchies ?? []).GroupBy(h => h.Type).Select(g => $"{g.Key}={g.Count()}"))}");
+            return cachedInitial;
+        }
     }
     // A node and all those above it.
     IEnumerable<BaseHierarchy> Chain(BaseHierarchy b) {
@@ -553,7 +560,8 @@ sealed partial class Sounds(DefaultFileProvider game) {
                     }
                     break;
                 case HierarchyLayerContainer c:
-                    Console.WriteLine($"{m}LAYERS {id} {c.Layers.Length} curves {Props(c.BaseParams)}");
+                    Console.WriteLine(
+                        $"{m}LAYERS {id} {c.Layers.Length} curves {Props(c.BaseParams)}");
                     foreach (var x in c.ChildIds) Tree(x, level + 1, seen);
                     break;
                 default:

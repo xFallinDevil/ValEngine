@@ -4,6 +4,7 @@ if (args.Length < 1) {
         usage: extractor <command> [arguments]
           setup <data folder>                            map, bot, weapons and knife: what the game needs to open
           all <data folder> [part of the name]           every weapon and skin
+          precache <data folder> [flags]                 maps, animated/finisher skins across all weapons, and deduplicated finishers
           refresh <data folder> <file>...                files that are already there, again
           weapons <data folder> <weapon>...              weapons and their skin lists
           skin <output.weapon> <chroma> <level>          one skin
@@ -37,6 +38,8 @@ try {
 }
 if (args[0] == "all")
     return Extract.Everything(p, args[1], args.ElementAtOrDefault(2));  // all skins at once: all <data folder> [part of the name]
+if (args[0] == "precache")
+    return Extract.Precache(p, args[1], args.Skip(2).ToArray());
 if (args[0] == "worker") return Extract.Worker(p, args[1], int.Parse(args[2]), int.Parse(args[3]), int.Parse(args[4]));
 if (args[0] == "setup") {
     var folder = Directory.CreateDirectory(args[1]).FullName;
@@ -99,6 +102,8 @@ if (args[0] == "skin") {
     return Keep(args[1]);
 }
 if (args[0] == "finisher") return Keep(args[1], Weapon.ConvertFinisher(p, args[1], args[2], args[3]));
+if (args[0] == "finisher-map") return Weapon.ConvertFinisherMapped(p, args[1], args[2], args[3]);
+if (args[0] == "finisher-index") return Weapon.BuildFinisherIndex(p, args[1]);
 return StudyCommands.Run(p, args);
 
 void ReadWeapons(string folder, IEnumerable<string> names) {
