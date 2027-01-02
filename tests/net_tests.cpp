@@ -33,6 +33,16 @@ static void testRoomCodes() {
     const auto local = net::parseRoomTarget("localhost", &err);
     assert(local && local->ip == (std::array<uint8_t, 4>{127, 0, 0, 1}) && local->port == net::kDefaultPort);
     assert(!net::parseRoomTarget("999.1.1.1:27777", &err));
+
+    // Short 6-char relay codes
+    const std::string rc = net::formatRelayCode(0x12345678u);
+    assert(rc.size() == 6);
+    const auto p1 = net::parseRelayCode("VAL-" + rc);
+    assert(p1 && *p1 == rc);
+    const auto p2 = net::parseRelayCode("val-7k2p9m");
+    assert(p2 && *p2 == "7K2P9M");
+    assert(!net::parseRelayCode(code));
+    assert(!net::parseRelayCode("192.168.1.1"));
 }
 
 static void testChatCommands() {
@@ -83,6 +93,12 @@ static void testChatCommands() {
 }
 
 static void testProtocol() {
+    assert(net::isNewerSeq(1, 0));
+    assert(net::isNewerSeq(5, 4));
+    assert(!net::isNewerSeq(4, 4));
+    assert(!net::isNewerSeq(3, 4));
+    assert(net::isNewerSeq(1u, 0xFFFFFFFEu));
+
     {
         const net::JoinRequestPkt in{"Fallin", "Wushu"};
         const auto bytes = net::writeJoinRequest(in);
@@ -96,6 +112,13 @@ static void testProtocol() {
         net::JoinAcceptPkt out;
         assert(net::readJoinAccept(bytes.data(), bytes.size(), out));
         assert(out.playerId == 3 && out.team == 2 && out.mode == net::RoomMode::TeamDuel && out.map == "Ascent" && out.hostName == "HostPlayer");
+    }
+    {
+        const net::AckPkt in{77};
+        const auto bytes = net::writeAck(in);
+        net::AckPkt out;
+        assert(net::readAck(bytes.data(), bytes.size(), out));
+        assert(out.reliableSeq == 77);
     }
     {
         net::PlayerStatePkt in{};
@@ -112,36 +135,58 @@ static void testProtocol() {
         assert(out.life == 150 && out.gun == 13 && out.name == "Friend");
     }
     {
-        const net::ShotEventPkt in{2, 1, 13, 0, 1, 160.f, 1, 2, 3, 0, 1, 0};
+        const net::ShotEventPkt in{9, 2, 1, 13, 0, 1, 1, 160.f, 450.f, 1, 2, 3, 0, 1, 0};
         const auto bytes = net::writeShotEvent(in);
         net::ShotEventPkt out;
         assert(net::readShotEvent(bytes.data(), bytes.size(), out));
-        assert(out.shooterId == 2 && out.targetId == 1 && out.region == 0 && out.wall == 1);
-        assert(std::fabs(out.damage - 160.f) < 1e-4f);
+        assert(out.reliableSeq == 9 && out.shooterId == 2 && out.targetId == 1 && out.region == 0 && out.wall == 1 && out.isKnife == 1);
+        assert(std::fabs(out.damage - 160.f) < 1e-4f && std::fabs(out.hitDist - 450.f) < 1e-4f);
     }
     {
-        const net::ChatMsgPkt in{2, "Friend", "gg wp!"};
+        const net::FinisherEventPkt in{12, 1, 2, 100.f, 200.f, 30.f, 1.25f, "Hazard_V3"};
+        const auto bytes = net::writeFinisherEvent(in);
+        net::FinisherEventPkt out;
+        assert(net::readFinisherEvent(bytes.data(), bytes.size(), out));
+        assert(out.reliableSeq == 12 && out.killerId == 1 && out.victimId == 2 && out.finisherId == "Hazard_V3");
+        assert(std::fabs(out.px - 100.f) < 1e-4f && std::fabs(out.yaw - 1.25f) < 1e-4f);
+    }
+    {
+        const net::RelayControlPkt in{net::RelayOp::PeerInfo, "7K2P9M", 0x0100007Fu, 0x6D6Cu, 42u};
+        const auto bytes = net::writeRelayControl(in);
+        net::RelayControlPkt out;
+        assert(net::readRelayControl(bytes.data(), bytes.size(), out));
+        assert(out.op == net::RelayOp::PeerInfo && out.code == "7K2P9M" && out.peerIpNet == 0x0100007Fu && out.token == 42u);
+    }
+    {
+        const net::RelayDataPkt in{"7K2P9M", 7u, {1, 2, 3, 4, 5}};
+        const auto bytes = net::writeRelayData(in);
+        net::RelayDataPkt out;
+        assert(net::readRelayData(bytes.data(), bytes.size(), out));
+        assert(out.code == "7K2P9M" && out.targetToken == 7u && out.payload.size() == 5 && out.payload[4] == 5);
+    }
+    {
+        const net::ChatMsgPkt in{3, 2, "Friend", "gg wp!"};
         const auto bytes = net::writeChatMsg(in);
         net::ChatMsgPkt out;
         assert(net::readChatMsg(bytes.data(), bytes.size(), out));
-        assert(out.senderId == 2 && out.sender == "Friend" && out.text == "gg wp!");
+        assert(out.reliableSeq == 3 && out.senderId == 2 && out.sender == "Friend" && out.text == "gg wp!");
     }
     {
-        const net::MapChangePkt in{"Bonsai"};
+        const net::MapChangePkt in{4, "Bonsai"};
         const auto bytes = net::writeMapChange(in);
         net::MapChangePkt out;
         assert(net::readMapChange(bytes.data(), bytes.size(), out));
-        assert(out.map == "Bonsai");
+        assert(out.reliableSeq == 4 && out.map == "Bonsai");
     }
     {
-        const net::RoomConfigPkt in{net::RoomMode::TeamDuel, 5, 3, 1, 1, 1};
+        const net::RoomConfigPkt in{5, net::RoomMode::TeamDuel, 5, 3, 1, 1, 1, 1};
         const auto bytes = net::writeRoomConfig(in);
         net::RoomConfigPkt out;
         assert(net::readRoomConfig(bytes.data(), bytes.size(), out));
-        assert(out.mode == net::RoomMode::TeamDuel && out.round == 5 && out.scoreA == 3 && out.scoreB == 1 && out.roundState == 1 && out.winnerTeam == 1);
+        assert(out.reliableSeq == 5 && out.mode == net::RoomMode::TeamDuel && out.round == 5 && out.scoreA == 3
+            && out.scoreB == 1 && out.roundState == 1 && out.winnerTeam == 1 && out.finisherActive == 1);
     }
-    // Truncated packet must fail safely
-    const uint8_t garbage[3]{0x45, 0x56, 1};
+    const uint8_t garbage[3]{0x45, 0x56, 3};
     net::PacketHeader h;
     assert(!net::parseHeader(garbage, sizeof garbage, h));
 }

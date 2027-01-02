@@ -10,17 +10,14 @@
 #include <utility>
 #include <vector>
 
-// Mixed rolls one of the others on each spawn, in the proportion given in bots.cpp.
 enum BotsMode { Blended, StandStill, MoveAfterShooting, BackAndForth, Peeking };
 
-// What a bot holds, in the order of catalog().
 enum class BotGun { Classic, Shorty, Frenzy, Ghost, Bandit, Sheriff, Stinger, Spectre, Bucky, Judge, Bulldog, Guardian, Phantom, Vandal, Warden,
     Marshal, Outlaw, Operator, Ares, Odin };
 inline constexpr int kBotGuns = 20;
 const char* gunName(BotGun g);
 bool isSniper(BotGun g);
 
-// seconds, degrees on the first aim, fractions
 struct BotRules {
     int living = 5;
     BotsMode mode = Blended;
@@ -28,101 +25,98 @@ struct BotRules {
     float distMin = 600, distMax = 3500, respawn = 1;
     bool shootBack = true;
     float reaction = .585f, error = 6.5f, head = .22f, control = .61f;
-    float settle = .3f, finalError = .5f;  // seconds to close the aim in, and the degrees left at the end
-    float slower = 1, misses = 1;  // of the sniper rifles: times the reaction, and times the shots that miss
-    bool hears = true;  // turns to the shots of the player nearby
-    bool knowsPlayer = false;  // attack drills and tests: always knows where the player is, without having to notice
-    bool lifelike = false;  // drills: gets ready while it still moves, and shoots sooner and closer when its aim was already there
-    float corpse = 2.5f;  // seconds a dead one stays on the ground
-    std::vector<BotGun> guns{BotGun::Vandal};  // each one that appears rolls one of these; a pilot may give another
+    float settle = .3f, finalError = .5f;
+    float slower = 1, misses = 1;
+    bool hears = true;
+    bool knowsPlayer = false;
+    bool lifelike = false;
+    float corpse = 2.5f;
+    std::vector<BotGun> guns{BotGun::Vandal};
 };
 
-// Points of the map where one can stand, found from the player's spawn.
 std::vector<Vec3> walkablePoints(const World& m, Vec3 start, size_t maximum = 12000);
 
 struct Bot {
     Player j, ant;
     float yaw = 0, life = 0, side = 0, tSwap = 0, tDeath = 0, tFirst = -1;
     bool alive = false, exists = false;
-    BotMotion motion, before;  // of this step and of the previous one
+    BotMotion motion, before;
     Footsteps feet;
-    int agent = -1, body = 0;  // place in Bots::agents, or -1 without any; which body it moves
-    bool aware = false;  // noticed the player
-    bool knew = false;  // saw it for long enough to go on shooting at where it went
-    Vec3 guess, guessWay;  // where the player was last seen, or must be now behind the wall; and its speed there
-    float guesses = 0, guessIn = 0;  // seconds it goes on shooting through that wall, and until it starts
+    int agent = -1, body = 0;
+    bool aware = false;
+    bool knew = false;
+    Vec3 guess, guessWay;
+    float guesses = 0, guessIn = 0;
     bool fights() const { return aware && (seesPlayer || guesses > 0); }
-    float tLost = 0, tCalled = 0;  // tCalled: turns to a noise
-    float gaze = 0;  // where it looks
+    float tLost = 0, tCalled = 0;
+    float gaze = 0;
     int magazine = 25;
     bool seesPlayer = false, aimsAtHead = false, blocked = false, shooting = false;
     float tSees = 0, error = 0, wait = 0, tFlash = 9;
     int nShot = 0;
-    float pulls = 0;  // bot aim
+    float pulls = 0;
     BotsMode mode = StandStill;
     bool crouched = false, going = true;
     Vec3 pointA, pointB;
     float holds = 0;
     BotGun gun = BotGun::Vandal;
-    std::optional<BotGun> loaded;  // the one the magazine is of
+    std::optional<BotGun> loaded;
     float tReload = 99;
-    // what a pilot decides
-    bool holdsFire = false, zoomed = false, dozes = false;  // dozes: notices nobody
-    bool defuses = false;  // the spike, with the device in its hands
-    float nods = 0;  // while it looks where the pilot says, how far up or down
-    float ready = 1;  // lifelike: times the reaction, by how far off the aim was when it saw the player
-    bool dissolves = false;  // killed by the explosion of the spike
-    std::optional<float> faces;  // looks there and not at the player; one that has to notice the player looks there again after losing it
-    float reaction = 0, accuracy = 1;  // with a sniper rifle: seconds until the shot, and how many of them hit
-    std::optional<float> lean;  // of a dead one: how much it turns up or down to lie on the ground, once that is known
-    Vec3 falls;  // to where, on the map
-    int trips = 0;  // moves between A and B; a peeking bot hides at A and shows up at B
+    bool holdsFire = false, zoomed = false, dozes = false;
+    bool defuses = false;
+    float nods = 0;
+    float ready = 1;
+    bool dissolves = false;
+    std::optional<float> faces;
+    float reaction = 0, accuracy = 1;
+    std::optional<float> lean;
+    Vec3 falls;
+    bool friendly = false;  // Team Duel teammate: ignored by aimAt/strike
+    int trips = 0;
 };
 
 struct Hit {
     bool found = false, killed = false, backstab = false;
     int region = Body;
     float damage = 0, dist = 0;
-    float lasted = 0;  // of a kill, since the first bullet that hit
-    int agent = -1;  // of who was hit, as in Bot
-    int who = -1, bone = 0;  // place in Bots::list and bone that was hit
+    float lasted = 0;
+    int agent = -1;
+    int who = -1, bone = 0;
 };
 
-// zero damage: missed
 struct BotShot {
     Vec3 from;
     float dist = 0, damage = 0;
     int region = Body;
-    int who = 0, agent = -1;  // place in Bots::list; as in Bot
+    int who = 0, agent = -1;
     BotGun gun = BotGun::Vandal;
     Vec3 dir;
-    bool wall = false, blind = false;  // hit through a wall; shot at who it does not see
+    bool wall = false, blind = false;
 };
 
 struct BotStep {
     Vec3 at;
     Foot foot = Foot::None;
-    int agent = -1;  // as in Bot
+    int agent = -1;
 };
 
-// A mode that moves the bots its own way. which: position in Bots::list; eye: of the player.
 class BotPilot {
 public:
     virtual ~BotPilot() = default;
-    virtual void tick(float dt) = 0;  // once per step
-    virtual std::optional<Vec3> appear(size_t which, const std::vector<Bot>& list, const Vec3& eye) = 0;  // empty: not now
-    virtual void prepare(size_t, Bot&, float) {}  // once per step, before it looks and shoots
+    virtual void tick(float dt) = 0;
+    virtual std::optional<Vec3> appear(size_t which, const std::vector<Bot>& list, const Vec3& eye) = 0;
+    virtual void prepare(size_t, Bot&, float) {}
     virtual Command drive(size_t which, const Bot& b, float dt) = 0;
-    virtual bool arrived(size_t which, const Bot& b) = 0;  // true: it vanishes, to appear somewhere else
+    virtual bool arrived(size_t which, const Bot& b) = 0;
     virtual void died(size_t which) = 0;
-    virtual void heard(const Vec3&) {}  // a shot of the player, from there
+    virtual void heard(const Vec3&) {}
 };
 
 class Bots {
 public:
     void init(BotSkeleton e, std::vector<Vec3> points);
-    void arm(const std::map<std::string, WeaponStats>& stats);  // the numbers of the weapons; without them, those of the Vandal and the Operator
-    float head(const Bot& b) const;  // height of the model's head above the feet, standing or crouched
+    void arm(const std::map<std::string, WeaponStats>& stats);
+    float head(const Bot& b) const;
 
     void reset(unsigned seed) {
         rng_.seed(seed);
@@ -132,35 +126,32 @@ public:
         time_ = 0;
     }
 
-    std::vector<OtherBody> bodies(const Bot* less = nullptr) const;  // living bots, minus one: who blocks the way
+    // Remote player animation & fallen death-camera helpers for private rooms.
+    void stepRemote(Bot& b, const World& m, float dt);
+    void stepFallen(const World& m, const Player& player, float dt);
+    void markRemoteHit(Bot& b, int region, const Vec3& dir, bool killed);
+    std::vector<OtherBody> bodies(const Bot* less = nullptr) const;
     void step(const World& m, const Player& player, const MovementSettings& mov, float dt = kStep);
-    // k same as in drawing: hits what is on screen.
-    // the bot in front of the ray: body part and distance, without firing
     Hit aimAt(const Vec3& from, const Vec3& dir, float until, float k = 1, size_t* which = nullptr) const;
-    // walls: what the bullet crossed, which takes from the damage of who is behind; pellet: one of many of the same shot
     Hit shoot(const Vec3& from, const Vec3& dir, float until, const Damage& damage = {}, float k = 1, const BulletPath* walls = nullptr,
         bool pellet = false);
-    // knife: sphere sweeping in front of the eye; where: point of the body it touched. region: always the body, the knife has no
-    // multiplier
     Hit strike(const Vec3& from, const Vec3& dir, const KnifeSwing& g, const World& m, Vec3& where, float k = 1);
-    std::vector<Matrix> bones(const Bot& b, float k = 1) const;  // in the world; k interpolates between the last two steps
-    std::vector<Vec3> blast(const Vec3& center, float radius);  // kills whoever is within it, and says where each one was
-    std::vector<BotShot> shots;  // shots fired by the bots since the last read; the reader empties it
-    std::vector<BotStep> steps;  // the same for the feet that made noise
-    float pace = .3f, landing = 105;  // as in Footsteps
-    float fixedYaw = 0;  // where the bots of fixedSpots face
-    std::vector<Vec3> fixedSpots;  // place of each bot, in order; empty: rolls on the map
+    std::vector<Matrix> bones(const Bot& b, float k = 1) const;
+    std::vector<Vec3> blast(const Vec3& center, float radius);
+    std::vector<BotShot> shots;
+    std::vector<BotStep> steps;
+    float pace = .3f, landing = 105;
+    float fixedYaw = 0;
+    std::vector<Vec3> fixedSpots;
     std::vector<Bot> list;
-    // The body the player leaves when it dies. dir: of the bullet; body: as in Bot. It falls until rise.
     void fall(const Player& player, float yaw, float pitch, BotGun gun, int region, const Vec3& dir, int agent, int body);
     void rise() { fallen.reset(); }
     std::optional<Bot> fallen;
     Vec3 waist(const Bot& b, float k = 1) const;
-    std::vector<int> agents;  // body of each agent ready to appear, -1 for an empty place
+    std::vector<int> agents;
     BotRules rules;
-    // How each weapon goes through walls; without it the first one stops the bullet.
     std::function<BulletPath(const World&, const Vec3& from, const Vec3& dir, float range, BotGun)> crosses;
-    BotPilot* pilot = nullptr;  // empty: they move by the rules
+    BotPilot* pilot = nullptr;
     BotSkeleton skeleton;
     size_t points() const { return points_.size(); }
 private:
@@ -177,14 +168,14 @@ private:
     Vec3 exposed(const World& m, const Vec3& from, const Player& player, BotGun gun) const;
     void suspect(Bot& b, const World& m, const Player& player, float dt);
     void reload(Bot& b);
-    float reloadTime(BotGun g) const;  // seconds until it shoots again
-    float reloadClipTime(const Bot& b) const;  // where the clip of the reload is
+    float reloadTime(BotGun g) const;
+    float reloadClipTime(const Bot& b) const;
     void fire(Bot& b, const World& m, const Player& player, const Vec3& from, const Vec3& dir, float away);
     bool spawn(Bot& b, const World& m, const Player& player);
     BotPose pose_;
-    size_t head_ = 0, waist_ = 0;  // bones
+    size_t head_ = 0, waist_ = 0;
     std::array<WeaponStats, kBotGuns> guns_;
-    struct Loading { float clip = 0, from = 0, until = 0; };  // length of the clip, and the part of it that repeats for each bullet
+    struct Loading { float clip = 0, from = 0, until = 0; };
     std::array<Loading, kBotGuns> loading_;
     std::vector<Vec3> points_;
     std::mt19937 rng_{1};
@@ -192,4 +183,4 @@ private:
     unsigned step_ = 0;
 };
 
-float capsuleRadius(const Vec3& from, const Vec3& dir, const Vec3& a, const Vec3& b, float r);  // distance to entry, or -1
+float capsuleRadius(const Vec3& from, const Vec3& dir, const Vec3& a, const Vec3& b, float r);

@@ -41,7 +41,14 @@ bool AgentPool::start(size_t place) {
             && std::find(bad_.begin(), bad_.end(), a.file) == bad_.end())
             choices.push_back(&a);
     if (choices.empty()) return false;
-    loadingFile_ = choices[rng_() % choices.size()]->file;
+    const Agent* pick = nullptr;
+    while (!wanted_.empty() && !pick) {
+        const std::string next = std::move(wanted_.back());
+        wanted_.pop_back();
+        for (const Agent* a : choices)
+            if (a->file == next) { pick = a; break; }
+    }
+    loadingFile_ = (pick ? pick : choices[rng_() % choices.size()])->file;
     loading_ = place;
     load_ = std::async(std::launch::async, [d = d_, file = folder_ / (loadingFile_ + ".agent"), name = loadingFile_] {
         return readAgent(d, file, name);
@@ -63,7 +70,7 @@ void AgentPool::step(const std::vector<int>& used, int living, bool wait) {
             if (!wait && load_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return;
             try {
                 auto fresh = load_.get();
-                if (onMap(loading_)) return;  // its place was taken meanwhile; another one will come
+                if (onMap(loading_)) return;
                 places_[loading_] = std::move(fresh);
                 worn_[loading_] = 0;
             } catch (const std::exception&) { bad_.push_back(loadingFile_); }
@@ -87,6 +94,18 @@ P<ID3D11ShaderResourceView> AgentPool::anyPortrait() {
     std::vector<int> loaded;
     for (size_t i = 0; i < places_.size(); i++) if (places_[i] && places_[i]->portrait) loaded.push_back(int(i));
     return loaded.empty() ? nullptr : portrait(loaded[rng_() % loaded.size()]);
+}
+
+int AgentPool::findLoaded(const std::string& file) const {
+    if (file.empty()) return -1;
+    for (size_t i = 0; i < places_.size(); i++)
+        if (places_[i] && places_[i]->file == file) return int(i);
+    return -1;
+}
+
+void AgentPool::prioritize(const std::string& file) {
+    if (file.empty() || findLoaded(file) >= 0) return;
+    if (std::find(wanted_.begin(), wanted_.end(), file) == wanted_.end()) wanted_.push_back(file);
 }
 
 std::vector<int> AgentPool::bodies() const {

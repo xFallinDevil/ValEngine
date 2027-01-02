@@ -171,4 +171,33 @@ std::optional<Endpoint> parseRoomTarget(const std::string& input, std::string* e
     return ep;
 }
 
+std::string formatRelayCode(uint32_t seed) {
+    std::string out(6, '0');
+    uint32_t v = seed;
+    for (int i = 5; i >= 0; i--) {
+        out[size_t(i)] = kAlphabet[v & 31u];
+        v >>= 5;
+    }
+    return out;
+}
+
+std::optional<std::string> parseRelayCode(const std::string& input) {
+    const std::string s = trim(input);
+    if (s.empty() || s.find('.') != std::string::npos || s.find(':') != std::string::npos) return std::nullopt;
+    std::string cleaned;
+    for (char c : s)
+        if (c != '-' && !std::isspace(static_cast<unsigned char>(c)))
+            cleaned.push_back(char(std::toupper(static_cast<unsigned char>(c))));
+    if (cleaned.size() == 9 && cleaned.rfind("VAL", 0) == 0) cleaned = cleaned.substr(3);
+    if (cleaned.size() != 6) return std::nullopt;
+    std::string normalized;
+    normalized.reserve(6);
+    for (char c : cleaned) {
+        const int v = decodeChar(c);
+        if (v < 0) return std::nullopt;
+        normalized.push_back(kAlphabet[v]);
+    }
+    return normalized;
+}
+
 }  // namespace net

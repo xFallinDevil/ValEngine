@@ -5,11 +5,9 @@
 #include <fstream>
 #include <sstream>
 
-// start of the key lines: key.jump=32 0
 static const std::string kKeyPrefix = "key.";
 
 template <class F> static void fields(Settings& a, F f) {
-    // The values of the game (movement, view, weapons, bots) are not listed here: neither the menu nor the file can change them.
     f("sens", a.sens, 0.001f, 10.f);
     f("ads_sens", a.adsSens, 0.01f, 10.f);
     f("scope_sens", a.scopeSens, 0.01f, 10.f);
@@ -24,6 +22,11 @@ template <class F> static void fields(Settings& a, F f) {
     f("true_stretch", a.trueStretch, 0.f, 1.f);
     f("render_scale", a.renderScale, 50.f, 200.f);
     f("vsync", a.vsync, 0.f, 1.f);
+    f("graphics_quality", a.graphicsQuality, 0.f, 3.f);
+    f("bloom", a.bloom, 0.f, 1.f);
+    f("ssao", a.ssao, 0.f, 1.f);
+    f("anti_aliasing", a.antiAliasing, 0.f, 1.f);
+    f("sharpen", a.sharpen, 0.f, 1.f);
     f("toggle_aim", a.toggleAim, 0.f, 1.f);
     f("toggle_scope", a.toggleScope, 0.f, 1.f);
     f("loop_kills", a.loopKills, 0.f, 1.f);
@@ -94,7 +97,6 @@ bool loadSettings(Settings& a, const std::string& file) {
         if (!(ss >> v) || !std::isfinite(v)) continue;
         fields(a, [&](const char* n, float& target, float lo, float hi) { if (name == n) target = std::clamp(v, lo, hi); });
     }
-    // an action newer than the file does not take a key that already does something
     for (size_t i = 0; i < kActionCount; i++)
         for (size_t o = 0; o < kActionCount && !read[i]; o++)
             for (int k : a.keys.t[o])
