@@ -183,7 +183,33 @@ sealed class Paints {
 
     string whose = "";
 
-    ShaderProgram? Assemble(string set, FShader s, List<float[]>? globals = null) {
+    // Reads constant buffer bind-slot -> name from DXBC RDEF chunk when present, to resolve Material vs MaterialCollection deterministically.
+    static Dictionary<int, string> RdefBindings(byte[] b, int ini) {
+        var r = new Dictionary<int, string>();
+        int I(int o) => BitConverter.ToInt32(b, o);
+        var n = I(ini + 28);
+        for (var k = 0; k < n; k++) {
+            var p = ini + I(ini + 32 + k * 4);
+            if (p + 36 > b.Length || I(p) != 0x46454452) continue;  // "RDEF"
+            var data = p + 8;
+            var bindCount = I(data + 8);
+            var bindOff = data + I(data + 12);
+            for (var i = 0; i < bindCount; i++) {
+                var e = bindOff + i * 32;
+                if (e + 32 > b.Length) break;
+                var type = I(e + 4);  // 0 = D3D_SIT_CBUFFER
+                var slot = I(e + 12);
+                var nameOff = data + I(e);
+                if (type != 0 || nameOff < data || nameOff >= b.Length) continue;
+                var end = nameOff;
+                while (end < b.Length && b[end] != 0) end++;
+                r[slot] = System.Text.Encoding.ASCII.GetString(b, nameOff, end - nameOff);
+            }
+        }
+        return r;
+    }
+
+    ShaderProgram? Assemble(string set, FShader s, List<float[]>? globals = null, int materialRows = -1) {
         if (Code(set, s.ResourceIndex) is not {} b) return null;
         var ini = b.AsSpan().IndexOf("DXBC"u8);
         if (ini < 0) return null;
@@ -215,21 +241,49 @@ sealed class Paints {
                         ownerOf.Add(((int)(l[k][i] & 0xff), u));
                     }
         if (globals is { Count: > 0 }) {
-            // What is left is the material's block and the collections'. The material's is the one that brings the textures;
-            // without textures, the one that fits no collection or the last.
+            // Separate the material's uniform block from MaterialParameterCollection global blocks.
             var free = blocks.Where(q => q.Value == Block.Material).Select(q => q.Key).Order().ToList();
-            var lin = Lines(b, ini);
-            int Uses(int u) => lin.GetValueOrDefault(u);
-            var largest = globals.Max(g => g.Length / 4);
-            int? owner = free.Where(u => rec.Any(r => r.Item3 == Block.Material && ownerOf.Contains((r.Item2, u)))).Cast<int?>()
-                .FirstOrDefault() ?? free.Where(u => Uses(u) > largest).Cast<int?>().FirstOrDefault();
-            if (owner == null && free.Count > globals.Count) owner = free[^1];
-            if (owner == null && free.Count > 0)
-                Notify(
-                    $"could not separate global and material values: {string.Join(" ", free.Select(u => u + "=" + Uses(u)))} collections {string.Join(" ", globals.Select(g => g.Length / 4))}");
-            var k2 = 0;
-            foreach (var u in free)
-                if (u != owner && k2 < globals.Count) blocks[u] = Block.Global + k2++;
+            var rdef = RdefBindings(b, ini);
+            var assigned = new HashSet<int>();
+            int? owner = null;
+            // 1) Exact DXBC RDEF names when available ("Material" vs "MaterialCollection0"...)
+            foreach (var u in free) {
+                if (!rdef.TryGetValue(u, out var cname)) continue;
+                if (cname.Equals("Material", StringComparison.OrdinalIgnoreCase)) {
+                    owner = u;
+                    assigned.Add(u);
+                } else if (cname.StartsWith("MaterialCollection", StringComparison.OrdinalIgnoreCase)
+                    && int.TryParse(cname["MaterialCollection".Length..], out var gi) && gi >= 0 && gi < globals.Count) {
+                    blocks[u] = Block.Global + gi;
+                    assigned.Add(u);
+                }
+            }
+            var remaining = free.Where(u => !assigned.Contains(u)).ToList();
+            if (remaining.Count > 0) {
+                var lin = Lines(b, ini);
+                int Uses(int u) => lin.GetValueOrDefault(u);
+                var largest = globals.Max(g => g.Length / 4);
+                owner ??= remaining.Where(u => rec.Any(r => r.Item3 == Block.Material && ownerOf.Contains((r.Item2, u)))).Cast<int?>()
+                    .FirstOrDefault() ?? remaining.Where(u => Uses(u) > largest).Cast<int?>().FirstOrDefault();
+                // 2) Match declared float4 row count against UniformPreshaderBufferSize vs collection row counts
+                if (owner == null && materialRows >= 0) {
+                    var collRows = globals.Select(g => g.Length / 4).ToHashSet();
+                    owner = remaining.Where(u => Uses(u) == materialRows && !collRows.Contains(Uses(u))).Cast<int?>().FirstOrDefault()
+                        ?? remaining.Where(u => Uses(u) > 0 && Uses(u) <= materialRows && !collRows.Contains(Uses(u))).Cast<int?>().FirstOrDefault();
+                }
+                if (owner == null && remaining.Count > globals.Count) owner = remaining[^1];
+                // 3) Single remaining slot that doesn't match any collection size belongs to Material, not Global
+                if (owner == null && remaining.Count == 1) {
+                    var used = Uses(remaining[0]);
+                    if (materialRows > 0 && !globals.Any(g => g.Length / 4 == used)) owner = remaining[0];
+                }
+                if (owner == null && remaining.Count > 0)
+                    Notify(
+                        $"could not separate global and material values: {string.Join(" ", remaining.Select(u => u + "=" + Uses(u)))} collections {string.Join(" ", globals.Select(g => g.Length / 4))}");
+                var k2 = 0;
+                foreach (var u in remaining)
+                    if (u != owner && k2 < globals.Count) blocks[u] = Block.Global + k2++;
+            }
         }
         foreach (var t in s.ParameterMapInfo.SRVs) rec.Add((false, t.BaseIndex, Block.Loose, 0));
         foreach (var t in s.ParameterMapInfo.TextureSamplers) rec.Add((true, t.BaseIndex, Block.Loose, 0));
@@ -237,11 +291,10 @@ sealed class Paints {
             rec);
     }
 
-    // The Direct3D 11 version the game draws with "Material Quality" on Low. A material that is the same on every quality has a
-    // single version, recorded as Num.
+    // Direct3D 11 shader map preferring "Material Quality: High" (VALORANT Max) for full skin reflections, parallax & clearcoat.
     public static FMaterialShaderMap? ForLow(UMaterialInterface m) => (m.LoadedMaterialResources ?? [])
         .Select(r => r.LoadedShaderMap).Where(r => r?.ShaderMapId.FeatureLevel == ERHIFeatureLevel.SM5)
-        .OrderBy(r => r!.ShaderMapId.QualityLevel switch { EMaterialQualityLevel.Low => 0, EMaterialQualityLevel.Num => 1,
+        .OrderBy(r => r!.ShaderMapId.QualityLevel switch { EMaterialQualityLevel.High => 0, EMaterialQualityLevel.Num => 1,
             EMaterialQualityLevel.Medium => 2, _ => 3 }).FirstOrDefault();
 
     static bool? IsObject(IPropertyHolder o) => o.TryGetValue(out FName mode, "TranslucencyDepthMode")
@@ -525,9 +578,10 @@ sealed class Paints {
         whose = u.Name;
         ofMaterial = root.Owner;
         var globals = ct.MaterialCompilationOutput.UniformExpressionSet.ParameterCollections.Select(Collection).ToList();
+        var matRows = (int)ct.MaterialCompilationOutput.UniformExpressionSet.UniformPreshaderBufferSize;
         if (Find(VertexStage) is not {} sv || Find(PixelStage) is not {} sp
-            || Assemble(sm.ResourceHash!.ToString()!, sv, globals) is not {} vs
-            || Assemble(sm.ResourceHash!.ToString()!, sp, globals) is not {} ps) {
+            || Assemble(sm.ResourceHash!.ToString()!, sv, globals, matRows) is not {} vs
+            || Assemble(sm.ResourceHash!.ToString()!, sp, globals, matRows) is not {} ps) {
             Notify(
                 $"main pass programs not found: {u.Name} ({(Find(VertexStage) == null ? "without vertex" : Find(PixelStage) == null ? "without pixel" : "code unreadable")})");
             return null;

@@ -98,6 +98,7 @@ if (args[0] == "skin") {
     Weapon.ConvertSkin(p, args[1], args[2], args[3]);
     return Keep(args[1]);
 }
+if (args[0] == "finisher") return Keep(args[1], Weapon.ConvertFinisher(p, args[1], args[2], args[3]));
 return StudyCommands.Run(p, args);
 
 void ReadWeapons(string folder, IEnumerable<string> names) {

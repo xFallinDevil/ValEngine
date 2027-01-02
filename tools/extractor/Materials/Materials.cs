@@ -243,8 +243,8 @@ sealed class Materials(DefaultFileProvider game) {
         }
         int color = P("Diffuse", "Diffuse A", "Albedo", "Texture");
         if (color < 0 && !OfWeapon) color = P("RGBA", "None");
-        // The scenery on Low has no relief and no roughness.
-        int nor = OfWeapon ? P("Normal", "Texture A Normal") : -1, mra = OfWeapon ? P("MRA", "MRA A", "MRS") : -1;
+        // Read relief (Normal) and PBR roughness/metallic/AO (MRA) for both weapons and map scenery.
+        int nor = P("Normal", "Texture A Normal", "Normal Map", "Base Normal"), mra = P("MRA", "MRA A", "MRS");
         if (color < 0 && u is UMaterial root)
             // no parameter of its own: uses the base material's fixed textures
             {
@@ -257,8 +257,8 @@ sealed class Materials(DefaultFileProvider game) {
                 if (o == u)
                     Notify($"material base direct {u.Name}: {string.Join(' ', root.ReferencedTextures.Select(t => t?.Name))}");
                 color = R("_DF", "_D_", "Sky", "Diffuse");
-                if (nor < 0 && OfWeapon) nor = R("_NM");
-                if (mra < 0 && OfWeapon) mra = R("_MRA");
+                if (nor < 0) nor = R("_NM");
+                if (mra < 0) mra = R("_MRA");
             }
         if (u?.Name is "WorldGridMaterial" or "Callout_Volume_Material") {
             Notify("invisible test volume");
@@ -308,8 +308,8 @@ sealed class Materials(DefaultFileProvider game) {
             var ml = colors.TryGetValue("Min Light Brightness Color", out var mc) && TurnsOn("Use Min Light Brightness Color")
                 ? (mc.R, mc.G, mc.B) : (1f, 1f, 1f);
             end.X = [mul, itself ? N("Normal Mask Blend Power", 10) : pot, itself ? N("Normal Mask Blend Mult", 1) : mul,
-                Ch("Scale Diffuse B UVs", false) ? N("UV Scale", 1) : 1, L("Low Brightness", 1), L("Metallic", 0), N("Roughness", .6f),
-                L("AO", 1), general ? 1 : mixed ? N("Roughness A Mult", 1) : N("Roughness Mult", 1),
+                Ch("Scale Diffuse B UVs", false) ? N("UV Scale", 1) : 1, L("Low Brightness", 1), N("Metallic", 0), N("Roughness", .6f),
+                N("AO", 1), general ? 1 : mixed ? N("Roughness A Mult", 1) : N("Roughness Mult", 1),
                 general ? N("Roughness Min", .1f) : N("Roughness A Min", .1f), general ? N("Roughness Max", .75f)
                 : N("Roughness A Max", .75f), N("Specular Lighting Mult", 1), N("Roughness B Mult", 1), N("Roughness B Min", .1f),
                 N("Roughness B Max", .75f), N("Min Light Brightness", 0), ml.Item1, ml.Item2, ml.Item3, N("AO B", 0)];
@@ -330,7 +330,7 @@ sealed class Materials(DefaultFileProvider game) {
         if (u?.Name.Contains("_Blend_") == true) {
             end.Options |= 2;
             end.Color2 = P("Diffuse B");
-            if (OfWeapon) (end.Normal2, end.Mra2) = (P("Texture B Normal"), P("MRA B"));
+            (end.Normal2, end.Mra2) = (P("Texture B Normal", "Normal B"), P("MRA B"));
             if (colors.TryGetValue("Layer B Tint", out k)) (end.R2, end.G2, end.B2) = (k.R, k.G, k.B);
         }
         if (tx.ContainsKey("MRS") || tx.ContainsKey("AEM")) {

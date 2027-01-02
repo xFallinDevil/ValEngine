@@ -4,11 +4,14 @@
 #include <cstring>
 #include <stdexcept>
 
-bool FinisherPlayer::init(Renderer& v, std::string& error) {
-    if (!painter_.init(v.dev(), error)) return false;
+bool FinisherPlayer::init(Renderer& v, std::string& error) try {
+    painter_.init(v.dev());
     particles_.init(v.dev());
     ready_ = true;
     return true;
+} catch (const std::exception& e) {
+    error = e.what();
+    return false;
 }
 
 void FinisherPlayer::clearLoaded() {

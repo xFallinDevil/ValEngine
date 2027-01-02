@@ -30,7 +30,7 @@ sealed partial class Map(DefaultFileProvider game, string code) {
     }
     // Light: baked lighting texture (-1 none), UV scale and offset and the two scale/add pairs that decode color and direction.
     sealed record Piece(int Mesh, Matrix4x4 M, int[] Materials, int Colors, UTexture2D? Light, Vector4 Uv, Vector4[] Dec,
-        UTexture2D? Shadow, byte[] Surfaces, int Part = -1, bool ShowsLife = false);
+        UTexture2D? Shadow, byte[] Surfaces, int Part = -1, bool ShowsLife = false, byte Detail = 0);
     // Fog: density, falloff, height, start; color and maximum opacity; color and exponent in the sun's direction. Indirect light:
     // color times intensity of the map's image volume.
     readonly float[] fog = new float[12];
@@ -372,10 +372,11 @@ sealed partial class Map(DefaultFileProvider game, string code) {
                 Ignore("invisible in the game");
                 continue;
             }
-            // "Detail Quality" on Low draws neither the medium nor the high ones: grass, papers, flowers, smoke. They still collide.
-            if (c.GetOrDefault<FName>("DetailMode").Text is {} detail && detail.Contains("::DM_") && !detail.EndsWith("DM_Low")) {
-                Ignore("not drawn on low detail");
-                continue;
+            // Keep Low, Medium, and High DetailMode meshes and tag each piece so runtime quality presets can toggle them instantly.
+            byte detailLevel = 0;
+            if (c.GetOrDefault<FName>("DetailMode").Text is {} detail && detail.Contains("::DM_")) {
+                if (detail.EndsWith("DM_High")) detailLevel = 2;
+                else if (detail.EndsWith("DM_Medium")) detailLevel = 1;
             }
             if (o is USplineMeshComponent) {
                 Ignore("SplineMeshComponent");
@@ -409,7 +410,7 @@ sealed partial class Map(DefaultFileProvider game, string code) {
             if (tl != null) {
                 dec = [V4(lm!.ScaleVectors![0]), V4(lm.AddVectors![0]), V4(lm.ScaleVectors[1]), V4(lm.AddVectors[1])];
                 uvl = new((float)lm.CoordinateScale!.Value.X, (float)lm.CoordinateScale.Value.Y,
-                    (float)lm.CoordinateBias!.Value.X, (float)lm.CoordinateBias.Value.Y);
+                    (float)lm.CoordinateBias!.Value.X, (float)lm.CoordinateBias!.Value.Y);
             } else Ignore("piece without baked lighting");
             if (c is UInstancedStaticMeshComponent ism) {
                 var pi = ready?.PerInstanceLightmapData ?? [];
@@ -418,9 +419,9 @@ sealed partial class Map(DefaultFileProvider game, string code) {
                     var q = uvl;
                     if (k < pi.Length) (q.Z, q.W) = ((float)pi[k].LightmapUVBias.X, (float)pi[k].LightmapUVBias.Y);
                     k++;
-                    pieces.Add(new Piece(mi, Matrix(inst.TransformData) * world, mats, color, tl, q, dec, ts, surfaces, PartOf(c)));
+                    pieces.Add(new Piece(mi, Matrix(inst.TransformData) * world, mats, color, tl, q, dec, ts, surfaces, PartOf(c), false, detailLevel));
                 }
-            } else pieces.Add(new Piece(mi, world, mats, color, tl, uvl, dec, ts, surfaces, PartOf(c), ShowsLife(c)));
+            } else pieces.Add(new Piece(mi, world, mats, color, tl, uvl, dec, ts, surfaces, PartOf(c), ShowsLife(c), detailLevel));
             if (!skyOnly) SwitchPiece(c, pieces.Count - 1);
         }
         Log.Step("Reading the scenery", $"{name}: {pieces.Count - before}");
@@ -573,7 +574,7 @@ sealed partial class Map(DefaultFileProvider game, string code) {
                 w.Write(v.Y);
                 w.Write(v.Z);
             }
-            w.Write("TRMa"u8);
+            w.Write("TRMb"u8);
             V3(sun);
             V3(sunColor);
             V3(indirectLight);
@@ -632,6 +633,7 @@ sealed partial class Map(DefaultFileProvider game, string code) {
                     w.Write(q.Z);
                     w.Write(q.W);
                 }
+                w.Write(p.Detail);
             }
             foreach (var (l, p) in new[] { (collision, collisionSurface), (playerOnly, playerSurface),
                 (bulletOnly, bulletSurface) }) {

@@ -2,7 +2,9 @@
 // and spatial Wwise audio at the dead victim's location, strictly on the very last kill of a round.
 #pragma once
 #include "engine/audio/sound.h"
+#include "engine/physics/collision.h"
 #include "engine/render/model.h"
+#include "engine/render/scene.h"
 #include "game/weapons/effects.h"
 #include <memory>
 #include <string>
@@ -16,6 +18,7 @@ public:
     bool load(ID3D11Device* d, const std::wstring& file, const std::string& key);
     void clearLoaded();
 
+    // Starts the finisher at `pos` (snapped cleanly to ground via `world`), oriented to `yaw`.
     void play(const Vec3& pos, float yaw, const World& world, Sound& sound);
     void stop(Sound& sound);
 
@@ -25,7 +28,7 @@ public:
     bool isReady() const { return ready_; }
     bool hasFinisher() const { return pack_ && pack_->hasFinisher; }
     bool active() const { return active_; }
-    float skyDim() const;
+    float skyDim() const;  // 0..0.38 smooth ambient dim envelope while finisher is playing
     const std::string& loadedKey() const { return key_; }
 
 private:
@@ -45,6 +48,6 @@ private:
     float duration_ = 6.0f;
     std::string key_;
     std::shared_ptr<Pack> pack_;
-    ModelPainter painter_;
+    Painter painter_;
     Particles particles_;
 };
