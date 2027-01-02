@@ -8,7 +8,7 @@ cbuffer C : register(b0) {
     float4 bmax;
     float4 color;
     float4 sun;
-    float4 light;  // light: sun, ambient, exposure
+    float4 light;  // light: sun, ambient/bloom, exposure, finishMode
 };
 
 struct V {
@@ -46,14 +46,11 @@ float4 ps(V i) : SV_Target {
     return float4(c, 1);
 }
 
-// Final step. What VALORANT shows on Low: the light in a straight line, cut at white, with a short toe. The game keeps it in a table of
-// 32 steps for each color, and the step where white is cut comes out as a slope, from kStep on. Checked against a picture of the
-// game: the whole range within 1%. The rhythm mode, which is ours, has a long shoulder up to 16 (softTone).
-Texture2D tImg : register(t0), tFlash : register(t1);
+Texture2D tImg : register(t0), tFlash : register(t1), tExtra : register(t2);
 SamplerState sFlash : register(s0);
 float4 vsF(uint i : SV_VertexID) : SV_Position { return float4(float2((i << 1) & 2, i & 2) * 2 - 1, 0, 1); }
 
-static const float kStep = .746832, kStepShown = .886951, kStepSize = .451613;  // kStepShown: as the monitor takes it
+static const float kStep = .746832, kStepShown = .886951, kStepSize = .451613;
 float3 toMonitor(float3 x) { return x < .003131 ? x * 12.92 : 1.055 * pow(max(x, 1e-6), 1 / 2.4) - .055; }
 float3 fromMonitor(float3 x) { return x < .04045 ? x / 12.92 : pow((max(x, 0) + .055) / 1.055, 2.4); }
 
@@ -69,14 +66,25 @@ float3 softTone(float3 x) {
     return saturate((a * .701617 - .226833) / (a + .357881) + m * 1.03 - b * .11625 / (b + .112864) - .0054 - .002);
 }
 
-// The inverse of tone.
+float3 ultraTone(float3 x) {
+    x = max(x, 0);
+    float3 aces = saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
+    float3 val = tone(x);
+    float3 c = lerp(val, aces, 0.52);
+    float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+    float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
+    float vib = 1.0 + 0.11 * (1.0 - saturate(sat * 1.4));
+    c = saturate(lerp(luma.xxx, c, vib));
+    c = saturate(c * c * (3.0 - 2.0 * c) * 0.12 + c * 0.88);
+    return c;
+}
+
 float3 untone(float3 y) {
     float3 q = max(.0205 - y, 0), low = .0270874 - q * .112864 / (.11625 - q);
     float3 high = kStep * exp2(kStepSize * (toMonitor(min(y, 1)) - kStepShown) / (1 - kStepShown));
     return y > kStep * 1.03 - .0074 ? high : y < .0205 ? low : (y + .0074) / 1.03;
 }
 
-// Colors as the screen shows them (see beginScreenColors); on the way back, only where something was drawn.
 float4 psToScreen(float4 p : SV_Position) : SV_Target { return float4(tone(max(tImg.Load(int3(p.xy, 0)).rgb * light.z, 0)), 1); }
 
 struct Returned { float4 color : SV_Target0; float noHalo : SV_Target1; };
@@ -92,9 +100,8 @@ Returned psFromScreen(float4 p : SV_Position) {
 
 float lineAt(float away, float wide) { return exp(-away * away / (wide * wide)); }
 
-// Three hexagons of light on the floor. q: from the middle, in units of a screen of 1080 lines
 float platform(float2 q) {
-    static const float3 ring[3] = { {780, 240, 18}, {848, 419, 35}, {924, 606, 56} };  // height, how wide and how deep
+    static const float3 ring[3] = { {780, 240, 18}, {848, 419, 35}, {924, 606, 56} };
     float lit = 0;
     for (int k = 0; k < 3; k++) {
         float2 corner[6] = { {-1,0}, {-.52,-.86}, {.52,-.86}, {1,0}, {.56,1.05}, {-.56,1.05} };
@@ -110,21 +117,18 @@ float platform(float2 q) {
     return lit;
 }
 
-// The room of the Collection, in the colors of the monitor. tImg: what is behind the skin. bmin: 1 / size of the screen; color: how
-// much of the picture is seen, how far to the right the room is, the panels at the sides and the platform; sun.x: time
 float4 psRoom(float4 p : SV_Position) : SV_Target {
     float high = 1 / bmin.y, unit = high / 1080, left = p.x / unit;
     float2 at = float2(left - .5 / bmin.x / unit, p.y / unit), q = float2(at.x - color.y, at.y);
     float3 c = lerp(float3(.063, .094, .149), float3(.122, .133, .176), smoothstep(20, 330, q.y));
     c += float3(-.004, .055, .094) * exp(-dot((q - float2(-60, 930)) / float2(620, 210), (q - float2(-60, 930)) / float2(620, 210)));
-    // thin lines that cross, with a light that runs along them
     for (int k = 0; k < 2; k++) {
         float side = k ? 1 : -1, across = q.x * .72 + side * q.y * .69 + 130, along = q.x * .69 - side * q.y * .72;
         float n = floor(across / 470), away = (frac(across / 470) - .5) * 470;
         float runs = pow(.5 + .5 * sin(along * .0036 + sun.x * .3 * side + n * 2.4), 8);
         c += float3(.04, .14, .2) * lineAt(away, 1) * (.13 + .55 * runs) + float3(.02, .07, .11) * lineAt(away, 8) * runs * .22;
     }
-    float2 u = float2(q.x / 2006 + .5, (q.y - 540) / 1128 + .5);  // a little larger than the screen, as in the game
+    float2 u = float2(q.x / 2006 + .5, (q.y - 540) / 1128 + .5);
     float4 picture = tImg.SampleLevel(sFlash, u, 0);
     float inside = smoothstep(0, .06, u.x) * smoothstep(0, .06, 1 - u.x);
     c = lerp(c, picture.rgb, picture.a * color.x * inside);
@@ -134,43 +138,134 @@ float4 psRoom(float4 p : SV_Position) : SV_Target {
     float panel = max(smoothstep(.86, 1.2, length(far)), 1 - smoothstep(438, 500, left));
     c = lerp(c, float3(.031, .106, .161), panel * color.z);
     if (sun.y < 1) c = lerp(toMonitor(tone(max(tFlash.Load(int3(p.xy, 0)).rgb * light.z, 0))), c, sun.y);
-    // a grain too small to be seen, or the soft shades would show steps
     c += (frac(52.9829189 * frac(dot(p.xy, float2(.06711056, .00583715)))) - .5) / 255;
     return float4(max(untone(fromMonitor(saturate(c))), 0) / light.z, 1);
 }
 
-float3 finished(int2 at, float3 halo) {
-    float3 x = tImg.Load(int3(at, 0)).rgb;
-    if (light.w == 1) return x;
-    x = max(x * light.z, 0) + halo;
-    return toMonitor(light.w == 2 ? softTone(x) : tone(x));
+float linZ(float z) { return z > 1e-6 ? 5.0 / z : 50000.0; }
+
+float4 psSsao(float4 p : SV_Position) : SV_Target {
+    float2 uv = p.xy * bmin.xy;
+    float zc = tImg.SampleLevel(sFlash, uv, 0).r;
+    float dc = linZ(zc);
+    if (zc <= 1e-5 || dc > 18000.0 || dc < 55.0) return float4(1, 1, 1, 1);
+    float fadeWeapon = smoothstep(55.0, 120.0, dc);
+    float fadeFar = 1.0 - smoothstep(3500.0, 9000.0, dc);
+    float radiusPx = clamp(52.0 * bmax.y / max(dc, 80.0), 3.0, 26.0);
+    float2 stepUv = radiusPx * bmin.xy * 0.5;
+    float ang = 6.2831853 * frac(52.9829189 * frac(dot(p.xy, float2(0.06711056, 0.00583715))));
+    static const float2 dirs[8] = {
+        {1, 0}, {-1, 0}, {0, 1}, {0, -1},
+        {0.7071, 0.7071}, {-0.7071, 0.7071}, {0.7071, -0.7071}, {-0.7071, -0.7071}
+    };
+    float ca = cos(ang), sa = sin(ang);
+    float2x2 rot = float2x2(ca, -sa, sa, ca);
+    float occ = 0;
+    float maxRange = clamp(dc * 0.14, 18.0, 95.0);
+    [unroll] for (int k = 0; k < 8; k++) {
+        float2 off = mul(rot, dirs[k]) * stepUv * ((k & 1) ? 1.0 : 0.55);
+        float d1 = linZ(tImg.SampleLevel(sFlash, uv + off, 0).r);
+        float d2 = linZ(tImg.SampleLevel(sFlash, uv - off, 0).r);
+        float diff1 = dc - d1, diff2 = dc - d2;
+        float w1 = smoothstep(maxRange, 4.0, abs(diff1)) * saturate((diff1 - 3.5) / 28.0);
+        float w2 = smoothstep(maxRange, 4.0, abs(diff2)) * saturate((diff2 - 3.5) / 28.0);
+        float flatCancel = saturate(1.0 - abs(diff1 + diff2) * 0.015);
+        occ += max(w1 + w2 - flatCancel * min(w1, w2) * 0.5, 0) * 0.5;
+    }
+    float ao = saturate(1.0 - (occ / 8.0) * 1.45 * sun.x * fadeWeapon * fadeFar);
+    return float4(ao, ao, ao, 1);
 }
 
-// bmin: 1 / size of the screen; bmax: size of the image of the world, and whether it is another one
+float4 psSsaoBlur(float4 p : SV_Position) : SV_Target {
+    float2 uv = p.xy * bmin.xy;
+    float dc = linZ(tFlash.SampleLevel(sFlash, uv, 0).r);
+    float sum = 0, wsum = 0;
+    [unroll] for (int y = -2; y <= 2; y++) {
+        [unroll] for (int x = -2; x <= 2; x++) {
+            float2 suv = uv + float2(x, y) * bmin.xy;
+            float ao = tImg.SampleLevel(sFlash, suv, 0).r;
+            float ds = linZ(tFlash.SampleLevel(sFlash, suv, 0).r);
+            float w = exp(-float(x * x + y * y) * 0.18 - abs(dc - ds) * 0.025);
+            sum += ao * w;
+            wsum += w;
+        }
+    }
+    float outAo = wsum > 1e-4 ? sum / wsum : 1.0;
+    return float4(outAo, outAo, outAo, 1);
+}
+
+float3 finished(int2 at, float3 halo, float ao) {
+    float3 x = tImg.Load(int3(at, 0)).rgb;
+    if (light.w == 1) return x;
+    x = max(x * light.z * ao, 0) + halo;
+    float3 mapped = light.w == 2 ? softTone(x) : light.w == 3 ? ultraTone(x) : tone(x);
+    return toMonitor(mapped);
+}
+
 float4 psF(float4 p : SV_Position) : SV_Target {
-    float3 halo = light.y > 0 ? tFlash.SampleLevel(sFlash, p.xy * bmin.xy, 0).rgb * light.y : 0;
-    if (bmax.z == 0) return float4(finished(int2(p.xy), halo), 1);
-    // each point in its final color before they are mixed: a bright one would keep its edge jagged
-    float2 at = p.xy * bmin.xy * bmax.xy - .5, f = frac(at);
+    float2 uv = p.xy * bmin.xy;
+    float3 halo = light.y > 0 ? tFlash.SampleLevel(sFlash, uv, 0).rgb * light.y : 0;
+    float ao = color.w > 0.5 ? tExtra.SampleLevel(sFlash, uv, 0).r : 1.0;
+    if (bmax.z == 0) return float4(finished(int2(p.xy), halo, ao), 1);
+    float2 at = uv * bmax.xy - .5, f = frac(at);
     int2 a = int2(floor(at)), last = int2(bmax.xy) - 1;
     float3 c[4];
-    for (int k = 0; k < 4; k++) c[k] = finished(clamp(a + int2(k & 1, k >> 1), 0, last), halo);
+    for (int k = 0; k < 4; k++) c[k] = finished(clamp(a + int2(k & 1, k >> 1), 0, last), halo, ao);
     return float4(lerp(lerp(c[0], c[1], f.x), lerp(c[2], c[3], f.x), f.y), 1);
 }
 
-// The screen on the window, whatever the shape of each one. bmin: 1 / size of the window
+float lumaOf(float3 c) { return dot(c, float3(0.299, 0.587, 0.114)); }
+
+float4 psPost(float4 p : SV_Position) : SV_Target {
+    float2 uv = p.xy * bmin.xy;
+    float2 px = bmin.xy;
+    float3 cM = tImg.SampleLevel(sFlash, uv, 0).rgb;
+    float3 cN = tImg.SampleLevel(sFlash, uv + float2(0, -px.y), 0).rgb;
+    float3 cS = tImg.SampleLevel(sFlash, uv + float2(0,  px.y), 0).rgb;
+    float3 cW = tImg.SampleLevel(sFlash, uv + float2(-px.x, 0), 0).rgb;
+    float3 cE = tImg.SampleLevel(sFlash, uv + float2( px.x, 0), 0).rgb;
+    float3 res = cM;
+    if (sun.x > 0.5) {
+        float lM = lumaOf(cM), lN = lumaOf(cN), lS = lumaOf(cS), lW = lumaOf(cW), lE = lumaOf(cE);
+        float lMin = min(lM, min(min(lN, lS), min(lW, lE)));
+        float lMax = max(lM, max(max(lN, lS), max(lW, lE)));
+        float range = lMax - lMin;
+        if (range > max(0.0312, lMax * 0.125)) {
+            float lNW = lumaOf(tImg.SampleLevel(sFlash, uv + float2(-px.x, -px.y), 0).rgb);
+            float lNE = lumaOf(tImg.SampleLevel(sFlash, uv + float2( px.x, -px.y), 0).rgb);
+            float lSW = lumaOf(tImg.SampleLevel(sFlash, uv + float2(-px.x,  px.y), 0).rgb);
+            float lSE = lumaOf(tImg.SampleLevel(sFlash, uv + float2( px.x,  px.y), 0).rgb);
+            float2 dir = float2(-((lNW + lNE) - (lSW + lSE)), ((lNW + lSW) - (lNE + lSE)));
+            float dirReduce = max((lNW + lNE + lSW + lSE) * 0.03125, 1.0 / 128.0);
+            float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+            dir = clamp(dir * rcpDirMin, -4.0, 4.0) * px;
+            float3 rgbA = 0.5 * (tImg.SampleLevel(sFlash, uv + dir * (1.0 / 3.0 - 0.5), 0).rgb
+                + tImg.SampleLevel(sFlash, uv + dir * (2.0 / 3.0 - 0.5), 0).rgb);
+            float3 rgbB = rgbA * 0.5 + 0.25 * (tImg.SampleLevel(sFlash, uv + dir * -0.5, 0).rgb
+                + tImg.SampleLevel(sFlash, uv + dir * 0.5, 0).rgb);
+            float lB = lumaOf(rgbB);
+            res = (lB < lMin || lB > lMax) ? rgbA : rgbB;
+        }
+    }
+    if (sun.y > 0.01) {
+        float3 mn = min(res, min(min(cN, cS), min(cW, cE)));
+        float3 mx = max(res, max(max(cN, cS), max(cW, cE)));
+        float3 amp = saturate(min(mn, 1.0 - mx) / max(mx, 1e-4));
+        float3 w = sqrt(amp) * (-0.18 * sun.y);
+        res = saturate((res + (cN + cS + cW + cE) * w) / (1.0 + 4.0 * w));
+    }
+    return float4(res, 1);
+}
+
 float4 psStretch(float4 p : SV_Position) : SV_Target { return float4(tImg.SampleLevel(sFlash, p.xy * bmin.xy, 0).rgb, 1); }
 
-// Halo around bright things (bloom), with Unreal's gaussian math. bmin: 1 / target size; bmax: blur step and radius; color: tint
-// of the stage; sun.x: there is a smaller stage to add.
 float4 psDownscale(float4 p : SV_Position) : SV_Target {
-    // half the size, average of 16 points. The first time it separates what glows, with the Ascent threshold (-0.5)
     float2 u = p.xy * bmin.xy, q = bmin.xy * .25;
     float3 c = 0;
     for (int k = 0; k < 4; k++) {
         float2 at = u + q * float2(k & 1 ? 1 : -1, k & 2 ? 1 : -1);
         float3 one = tImg.SampleLevel(sFlash, at, 0).rgb;
-        if (light.x > 0) one = lerp(one, min(one, .3), tFlash.SampleLevel(sFlash, at, 0).r);  // no halo: as a plain wall
+        if (light.x > 0) one = lerp(one, min(one, .3), tFlash.SampleLevel(sFlash, at, 0).r);
         c += one * .25;
     }
     if (light.x > 0) {

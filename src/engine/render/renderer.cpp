@@ -23,7 +23,6 @@ bool Renderer::failed(HRESULT hr, const char* stage) {
 
 bool Renderer::init(HWND window) {
     const D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
-    // with video support, so that the graphics card can decode videos; not every driver has it
     HRESULT created = E_FAIL;
     for (const UINT flags : {UINT(D3D11_CREATE_DEVICE_VIDEO_SUPPORT), 0u})
         if (FAILED(created))
@@ -83,6 +82,7 @@ bool Renderer::init(HWND window) {
         || failed(dev_->CreatePixelShader(pf->GetBufferPointer(), pf->GetBufferSize(), nullptr, &psF_), "Final pass"))
         return false;
     const std::pair<const char*, P<ID3D11PixelShader>*> others[] = {{"psDownscale", &psDownscale_}, {"psBlur", &psBlur_},
+        {"psSsao", &psSsao_}, {"psSsaoBlur", &psSsaoBlur_}, {"psPost", &psPost_},
         {"psToScreen", &psToScreen_}, {"psFromScreen", &psFromScreen_}, {"psRoom", &psRoom_}, {"psStretch", &psStretch_}};
     for (const auto& [fn, ps] : others) {
         P<ID3DBlob> b;
@@ -152,6 +152,26 @@ bool Renderer::createTargets() {
                 || failed(dev_->CreateShaderResourceView(t.Get(), nullptr, &flash_[n][k].reads), "Bloom"))
                 return false;
         }
+    for (int k = 0; k < 2; k++) {
+        P<ID3D11Texture2D> t;
+        const CD3D11_TEXTURE2D_DESC dc(DXGI_FORMAT_R8_UNORM, std::max(1u, w_ >> 1), std::max(1u, h_ >> 1),
+            1, 1, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+        ssao_[k] = {};
+        if (failed(dev_->CreateTexture2D(&dc, nullptr, &t), "SSAO")
+            || failed(dev_->CreateRenderTargetView(t.Get(), nullptr, &ssao_[k].target), "SSAO")
+            || failed(dev_->CreateShaderResourceView(t.Get(), nullptr, &ssao_[k].reads), "SSAO"))
+            return false;
+    }
+    {
+        P<ID3D11Texture2D> t;
+        const CD3D11_TEXTURE2D_DESC dc(DXGI_FORMAT_R8G8B8A8_UNORM, screenW_, screenH_,
+            1, 1, D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE);
+        post_ = {};
+        if (failed(dev_->CreateTexture2D(&dc, nullptr, &t), "Post")
+            || failed(dev_->CreateRenderTargetView(t.Get(), nullptr, &post_.target), "Post")
+            || failed(dev_->CreateShaderResourceView(t.Get(), nullptr, &post_.reads), "Post"))
+            return false;
+    }
     const CD3D11_TEXTURE2D_DESC d(DXGI_FORMAT_R32G8X24_TYPELESS, w_, h_, 1, 1,
         D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE);
     const CD3D11_DEPTH_STENCIL_VIEW_DESC v(D3D11_DSV_DIMENSION_TEXTURE2D, DXGI_FORMAT_D32_FLOAT_S8X24_UINT),
@@ -219,6 +239,7 @@ void Renderer::renew(bool isNewWindow) {
     dsv_.Reset();
     dsvReads_.Reset();
     srvZ_.Reset();
+    ssao_[0] = ssao_[1] = post_ = {};
     if (!isNewWindow || !failed(sc_->ResizeBuffers(0, windowW_, windowH_, DXGI_FORMAT_UNKNOWN, tearing_ ? DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING : 0),
         "Resize"))
         createTargets();
@@ -227,7 +248,6 @@ void Renderer::renew(bool isNewWindow) {
 void cameraMatrix(const Camera& cam, float aspect, float m[16]) {
     const float cy = std::cos(cam.yaw), sy = std::sin(cam.yaw), cp = std::cos(cam.tilt), sp = std::sin(cam.tilt);
     const Vec3 f{cy * cp, sy * cp, sp}, r{-sy, cy, 0}, u{-cy * sp, -sy * sp, cp};
-    // The horizontal FOV applies to 16:9; wider screens see more.
     const float ty = std::tan(cam.fovH * 0.00872664626f) * 9 / 16, tx = ty * aspect, nearby = 5;
     const Vec3 o = cam.eye;
     const float v[16] = {r.x / tx, r.y / tx, r.z / tx, -dot(r, o) / tx, u.x / ty, u.y / ty, u.z / ty, -dot(u, o) / ty, 0, 0, 0,
@@ -248,8 +268,6 @@ bool Renderer::targets() {
     return true;
 }
 
-// Intensity 1.25 and threshold -0.5: read from the Ascent image volume. Sizes, tints and scale 4 are Unreal's default values,
-// which Ascent does not change.
 void Renderer::flash(float exposure) {
     static const float tam[kFlashes] = {.3f, 1, 2, 10, 30, 64}, tint[kFlashes] = {.3465f, .138f, .1176f, .066f, .066f, .061f};
     ctx_->RSSetState(rs_.Get());
@@ -305,10 +323,50 @@ void Renderer::flash(float exposure) {
     ctx_->PSSetShaderResources(0, 2, nothing);
 }
 
-void Renderer::close(float exposure, Finish finish, float glow) {
+void Renderer::ssaoPass(float strength) {
+    if (!ssao_[0].target || !ssao_[1].target || !srvZ_) return;
+    const float hw = float(std::max(1u, w_ >> 1)), hh = float(std::max(1u, h_ >> 1));
+    ctx_->OMSetRenderTargets(0, nullptr, nullptr);
+    ctx_->RSSetState(rs_.Get());
+    ctx_->OMSetDepthStencilState(dsF_.Get(), 0);
+    ctx_->OMSetBlendState(nullptr, nullptr, ~0u);
+    ctx_->IASetInputLayout(nullptr);
+    ctx_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    ctx_->VSSetShader(vsF_.Get(), nullptr, 0);
+    ctx_->PSSetSamplers(0, 1, saC_.GetAddressOf());
+    const CD3D11_VIEWPORT vp(0.f, 0.f, hw, hh);
+    ctx_->RSSetViewports(1, &vp);
+    auto run = [&](ID3D11PixelShader* ps, ID3D11RenderTargetView* target, ID3D11ShaderResourceView* a, ID3D11ShaderResourceView* b) {
+        Constants c{};
+        c.bmin[0] = 1 / hw;
+        c.bmin[1] = 1 / hh;
+        c.bmax[0] = float(w_);
+        c.bmax[1] = float(h_);
+        c.sun[0] = strength;
+        D3D11_MAPPED_SUBRESOURCE m;
+        if (FAILED(ctx_->Map(cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return;
+        std::memcpy(m.pData, &c, sizeof c);
+        ctx_->Unmap(cb_.Get(), 0);
+        ID3D11ShaderResourceView *nothing[2]{}, *l[2] = {a, b};
+        ctx_->PSSetShaderResources(0, 2, nothing);
+        ctx_->OMSetRenderTargets(1, &target, nullptr);
+        ctx_->PSSetShader(ps, nullptr, 0);
+        ctx_->PSSetConstantBuffers(0, 1, cb_.GetAddressOf());
+        ctx_->PSSetShaderResources(0, 2, l);
+        ctx_->Draw(3, 0);
+        ctx_->PSSetShaderResources(0, 2, nothing);
+    };
+    run(psSsao_.Get(), ssao_[0].target.Get(), srvZ_.Get(), nullptr);
+    run(psSsaoBlur_.Get(), ssao_[1].target.Get(), ssao_[0].reads.Get(), srvZ_.Get());
+}
+
+void Renderer::close(float exposure, Finish finish, float glow, const PostOptions& post) {
     if (!rtvJ_) return;
     Constants c{};
+    const bool useSsao = finish != Finish::Raw && post.ssao > 0.01f;
+    const bool usePost = finish != Finish::Raw && (post.fxaa > 0.5f || post.sharpen > 0.01f) && post_.target;
     if (finish == Finish::Raw) glow = 0;
+    if (useSsao) ssaoPass(post.ssao);
     if (glow > 0) {
         ctx_->OMSetRenderTargets(0, nullptr, nullptr);
         flash(exposure);
@@ -319,13 +377,15 @@ void Renderer::close(float exposure, Finish finish, float glow) {
     c.bmax[0] = width();
     c.bmax[1] = height();
     c.bmax[2] = w_ != screenW_ || h_ != screenH_ ? 1.f : 0.f;
+    c.color[3] = useSsao ? 1.f : 0.f;
     c.light[2] = exposure;
     c.light[3] = float(finish);
     D3D11_MAPPED_SUBRESOURCE map;
     if (FAILED(ctx_->Map(cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) return;
     std::memcpy(map.pData, &c, sizeof c);
     ctx_->Unmap(cb_.Get(), 0);
-    ctx_->OMSetRenderTargets(1, rtvJ_.GetAddressOf(), nullptr);
+    ID3D11RenderTargetView* firstTarget = usePost ? post_.target.Get() : rtvJ_.Get();
+    ctx_->OMSetRenderTargets(1, &firstTarget, nullptr);
     const CD3D11_VIEWPORT vp(0.f, 0.f, screenWidth(), screenHeight());
     ctx_->RSSetViewports(1, &vp);
     ctx_->RSSetState(rs_.Get());
@@ -336,12 +396,31 @@ void Renderer::close(float exposure, Finish finish, float glow) {
     ctx_->VSSetShader(vsF_.Get(), nullptr, 0);
     ctx_->PSSetShader(psF_.Get(), nullptr, 0);
     ctx_->PSSetConstantBuffers(0, 1, cb_.GetAddressOf());
-    ID3D11ShaderResourceView* l[2] = {srvI_.Get(), glow > 0 ? flash_[0][2].reads.Get() : nullptr};
-    ctx_->PSSetShaderResources(0, 2, l);
+    ID3D11ShaderResourceView* l[3] = {srvI_.Get(), glow > 0 ? flash_[0][2].reads.Get() : nullptr, useSsao ? ssao_[1].reads.Get() : nullptr};
+    ctx_->PSSetShaderResources(0, 3, l);
     ctx_->PSSetSamplers(0, 1, saC_.GetAddressOf());
     ctx_->Draw(3, 0);
-    l[0] = l[1] = nullptr;
-    ctx_->PSSetShaderResources(0, 2, l);
+    l[0] = l[1] = l[2] = nullptr;
+    ctx_->PSSetShaderResources(0, 3, l);
+    if (usePost) {
+        Constants pc{};
+        pc.bmin[0] = 1 / screenWidth();
+        pc.bmin[1] = 1 / screenHeight();
+        pc.sun[0] = post.fxaa;
+        pc.sun[1] = post.sharpen;
+        if (SUCCEEDED(ctx_->Map(cb_.Get(), 0, D3D11_MAP_WRITE_DISCARD, 0, &map))) {
+            std::memcpy(map.pData, &pc, sizeof pc);
+            ctx_->Unmap(cb_.Get(), 0);
+        }
+        ctx_->OMSetRenderTargets(1, rtvJ_.GetAddressOf(), nullptr);
+        ctx_->PSSetShader(psPost_.Get(), nullptr, 0);
+        ctx_->PSSetConstantBuffers(0, 1, cb_.GetAddressOf());
+        ID3D11ShaderResourceView* src = post_.reads.Get();
+        ctx_->PSSetShaderResources(0, 1, &src);
+        ctx_->Draw(3, 0);
+        src = nullptr;
+        ctx_->PSSetShaderResources(0, 1, &src);
+    }
 }
 
 void Renderer::wholeScreen(ID3D11PixelShader* ps, ID3D11RenderTargetView* target, ID3D11ShaderResourceView* a,
@@ -426,7 +505,6 @@ void Renderer::draw(const std::vector<Block>& blocks, const Camera& cam, const L
     }
 }
 
-// The last thing of the frame, with the interface already on the screen.
 void Renderer::toWindow() {
     if (!srvShown_ || !rtvWindow_) return;
     ID3D11ShaderResourceView* nothing = nullptr;

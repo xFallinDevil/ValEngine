@@ -2,10 +2,16 @@
 #include "app/app.h"
 
 void App::renderWorld(bool advance) {
-    const Light light;
+    Light light;
+    const float fDim = finisher.skyDim();
+    if (fDim > 0.f) {
+        light.sun *= 1.f - fDim;
+        light.ambient *= 1.f - fDim * 0.85f;
+    }
     const Camera& view = viewCamera();
+    const int quality = std::clamp(int(settings.graphicsQuality), 0, 3);
     if (level.hasMap) {
-        scene.draw(renderer, view, light);
+        scene.draw(renderer, view, light, quality);
         if (!level.glass.empty()) glass.draw(renderer, view, level.map.sun);
         if (level.sign) sign.draw(renderer, view, light.exposure, float(time));
     }
@@ -17,12 +23,12 @@ void App::renderWorld(bool advance) {
     botRenderer.highlight.on = settings.outline > 0;
     botRenderer.highlight.color = int(settings.outlineColor);
     const Vec3& sun = level.map.sun;
-    // the built-in rooms reflect what the weapons do
     ID3D11ShaderResourceView* reflection = level.hasMap ? scene.reflection() : weapon.reflection();
     if (botsActive())
         botRenderer.draw(renderer, bots, drawAlpha, view, light, level.world(), sun, level.hasSun(), level.air, reflection, advance ? dt : 0.f);
     const Vec3 air = level.air.at(view.eye - Vec3{0, 0, AirLight::kBelowEyes});
     impacts.draw(renderer, view, light, air, sunVisible, sun, reflection, advance ? dt : 0.f);
+    finisher.draw(renderer, view, light, air, sunVisible, sun, reflection, advance ? dt : 0.f);
     const SpikeView::Frame spikeFrame{view, light, air, sunVisible, sun, reflection, advance ? dt : 0.f};
     const SpikeView::Frame inHands{camera, light, air, sunVisible, sun, reflection, advance ? dt : 0.f, settings.leftHanded > 0};
     spikeView.draw(renderer, spikeFrame);
@@ -37,9 +43,19 @@ void App::renderWorld(bool advance) {
     if (usesAbilities() && !bots.fallen) abilityView.drawOver(renderer, spikeFrame);
     renderShowcase(light.exposure);
     const bool raw = Scene::study() > 0 && Scene::study() < 10;
-    // Bloom is off, as on VALORANT's low graphics. Only the space of the rhythm mode, which is ours, has it, and not in front of the video.
-    const float bloom = rhythm && !rhythm->showsVideo() ? light.bloom : 0.f;
-    const auto finish = raw ? Renderer::Finish::Raw : rhythm && !ui.menuOpen ? Renderer::Finish::Soft : Renderer::Finish::Game;
-    renderer.close(light.exposure, finish, test.on && test.bloom >= 0 ? test.bloom : bloom);
+    const bool allowBloom = settings.bloom > 0 && quality >= 1;
+    const float worldBloom = !allowBloom ? 0.f : quality == 1 ? 0.45f : quality == 2 ? 1.0f : 1.05f;
+    const float bloom = rhythm ? (rhythm->showsVideo() ? 0.f : light.bloom) : worldBloom;
+    const auto finish = raw ? Renderer::Finish::Raw
+        : rhythm && !ui.menuOpen ? Renderer::Finish::Soft
+        : quality >= 3 && !level.isMenu ? Renderer::Finish::Ultra
+        : Renderer::Finish::Game;
+    Renderer::PostOptions post{};
+    if (!raw && !rhythm) {
+        post.ssao = (quality >= 3 && settings.ssao > 0 && !level.isMenu) ? 0.62f : 0.f;
+        post.fxaa = (quality >= 1 && settings.antiAliasing > 0) ? 1.f : 0.f;
+        post.sharpen = (quality >= 3 && settings.sharpen > 0 && !level.isMenu) ? 0.42f : 0.f;
+    }
+    renderer.close(light.exposure, finish, test.on && test.bloom >= 0 ? test.bloom : bloom, post);
     if (!editor && !level.isMenu && showsBanner()) banner.draw(renderer.ctx(), renderer.screenWidth(), renderer.screenHeight(), now());
 }

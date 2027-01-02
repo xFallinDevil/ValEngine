@@ -5,9 +5,7 @@
 #include <d3dcompiler.h>
 #include <string_view>
 
-constexpr int kDepth = 24, kMask = 47;  // in the same block: the scene depth and the mask of who drew each point
-// item of the transparent pass texture block: the scene already drawn. Left empty, materials that distort the background came out
-// black (Neptune flash)
+constexpr int kDepth = 24, kMask = 47;
 constexpr int kSceneColor = 45;
 static void c(HRESULT hr) { if (FAILED(hr)) throw std::runtime_error("Direct3D refused a game material"); }
 
@@ -19,7 +17,6 @@ void smoothGradients(std::vector<TextureCpu>& ts, const std::vector<PaintCpu>& p
             if (t.id >= 0 && size_t(t.id) < ts.size()) attaches[size_t(t.id)] = std::max(attaches[size_t(t.id)], t.attaches);
     for (size_t i = 0; i < ts.size(); i++) {
         TextureCpu& t = ts[i];
-        // 4: point by point on purpose
         if (attaches[i] < 0 || attaches[i] & 4 || t.format != 61 || t.w > kSmall || t.h > kSmall || t.w * t.h < 2) continue;
         const auto edge = [](int k, int n, bool clamps) { return clamps ? std::clamp(k, 0, n - 1) : (k + n) % n; };
         std::vector<unsigned char> r(size_t(kSide) * kSide * 2);
@@ -62,7 +59,6 @@ void readPaints(FileReader& l, std::vector<PaintCpu>& ps, size_t materials, size
     };
     for (auto& p : ps) {
         if (!(p.exists = l.one<int>() != 0)) continue;
-        // low byte: blend mode; bit 8: object; high half: priority
         const int mode = l.one<int>();
         p.blend = mode & 255;
         p.object = (mode & 256) != 0;
@@ -89,7 +85,6 @@ void readPaints(FileReader& l, std::vector<PaintCpu>& ps, size_t materials, size
 
 std::vector<Paint> Paints::create(ID3D11Device* d, const std::vector<PaintCpu>& ps,
     const std::vector<P<ID3D11ShaderResourceView>>& tex) {
-    // Vertex in three parts: ours (52 bytes), the extra (64 bytes) and one of zeros for what the weapon lacks.
     static const D3D11_INPUT_ELEMENT_DESC el[] = { {"ATTRIBUTE", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,
         D3D11_INPUT_PER_VERTEX_DATA, 0}, {"ATTRIBUTE", 3, DXGI_FORMAT_R8G8B8A8_UINT, 0, 32, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"ATTRIBUTE", 4, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 36, D3D11_INPUT_PER_VERTEX_DATA, 0},
@@ -104,7 +99,6 @@ std::vector<Paint> Paints::create(ID3D11Device* d, const std::vector<PaintCpu>& 
         {"ATTRIBUTE", 8, DXGI_FORMAT_R32G32B32A32_FLOAT, 2, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"ATTRIBUTE", 9, DXGI_FORMAT_R32G32B32A32_FLOAT, 2, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
         {"ATTRIBUTE", 10, DXGI_FORMAT_R32G32B32A32_FLOAT, 2, 0, D3D11_INPUT_PER_VERTEX_DATA, 0}};
-    // Flat particle: sheet corner and one record per particle. Particle with model: model vertex and one record per particle.
     constexpr auto I = D3D11_INPUT_PER_INSTANCE_DATA;
     constexpr auto V = D3D11_INPUT_PER_VERTEX_DATA;
     constexpr auto F4 = DXGI_FORMAT_R32G32B32A32_FLOAT;
@@ -120,7 +114,6 @@ std::vector<Paint> Paints::create(ID3D11Device* d, const std::vector<PaintCpu>& 
         {"ATTRIBUTE", 14, F4, 1, 48, I, 1}, {"ATTRIBUTE", 15, F4, 1, 64, I, 1},
         {"ATTRIBUTE", 11, DXGI_FORMAT_R32G32B32A32_SINT, 1, 80, I, 1}, {"ATTRIBUTE", 12, F2, 1, 96, I, 1},
         {"ATTRIBUTE", 13, F4, 1, 112, I, 1}};
-    // ribbon: vertices already placed in the world
     static const D3D11_INPUT_ELEMENT_DESC ribbon[] = {{"ATTRIBUTE", 0, F4, 0, 0, V, 0}, {"ATTRIBUTE", 1, F4, 0, 16, V, 0},
         {"ATTRIBUTE", 2, F4, 0, 32, V, 0}, {"ATTRIBUTE", 3, F4, 0, 48, V, 0}, {"ATTRIBUTE", 4, F4, 0, 64, V, 0},
         {"ATTRIBUTE", 5, F4, 0, 80, V, 0}};
@@ -188,16 +181,13 @@ std::vector<Paint> Paints::create(ID3D11Device* d, const std::vector<PaintCpu>& 
                     if (t >= 0 && !(q.index & 1) && o.textures[size_t(t)].id >= 0)
                         a.tex[q.pos] = tex[size_t(o.textures[size_t(t)].id)].Get();
                     if (q.block == kOther && q.index == kSceneColor && k) a.scene = q.pos;
-                    // the fade against what is behind can be in the vertex program too: without depth there, the Kuronami water that
-                    // washes over the weapon on reload was always transparent
                     if (q.block == kOther && q.index == kDepth) a.prof = q.pos;
                     if (q.block == kOther && q.index == kMask && k) a.mark = q.pos;
                     if (q.block == kLoose) (k ? a.cube : a.bones) = q.pos;
                     if (q.block == kVertices && !k) {
                         if (q.index == 0) a.search[0] = q.pos;
                         else if (q.index == 3) a.search[1] = q.pos;
-                        else if (q.index == 4)
-                            a.search[2] = q.pos;
+                        else if (q.index == 4) a.search[2] = q.pos;
                         if (a.search[0] >= 0 || a.search[1] >= 0) p.rigid = true;
                     }
                 }
@@ -239,7 +229,6 @@ void Paints::init(ID3D11Device* d) {
         a.AddressW = a.AddressU;
         c(d->CreateSamplerState(&a, &sa_[k]));
     }
-    // Opaque, masked, translucent, additive, modulated and alpha composite: Unreal's blend modes.
     const D3D11_BLEND from[] = {D3D11_BLEND_ONE, D3D11_BLEND_ONE, D3D11_BLEND_SRC_ALPHA, D3D11_BLEND_ONE, D3D11_BLEND_DEST_COLOR,
         D3D11_BLEND_ONE}, to[] = {D3D11_BLEND_ZERO, D3D11_BLEND_ZERO, D3D11_BLEND_INV_SRC_ALPHA, D3D11_BLEND_ONE,
         D3D11_BLEND_ZERO, D3D11_BLEND_INV_SRC_ALPHA};
@@ -291,13 +280,10 @@ void Paints::frame(ID3D11DeviceContext* x, const PaintFrame& q) {
         ty = std::tan((q.fov > 0 ? q.fov : q.cam.fovH) * .00872664626f) * 9 / 16, tx = ty * q.aspect;
     const Vec3 f{cy * cp, sy * cp, sp}, r{-sy, cy, 0}, u{-cy * sp, -sy * sp, cp}, o = q.cam.eye;
     const float ff[3] = {f.x, f.y, f.z}, rr[3] = {r.x, r.y, r.z}, uu[3] = {u.x, u.y, u.z};
-    // World seen from the camera to the screen, in the three copies the programs read; then the way back from the pixel.
     for (int b : {0, 4, 8}) {
         for (int k = 0; k < 3; k++) line(b + k, rr[k] / tx, uu[k] / ty, 0, ff[k]);
         line(b + 3, 0, 0, 5, 0);
     }
-    // To the view and back, then to the camera and back: outside of shadows the two are the same. The sheets that widen toward the
-    // screen (vines of Gaia's Vengeance, on the equip) read the second pair; with zeros they had no width.
     for (int b : {28, 36}) {
         for (int k = 0; k < 3; k++) line(b + k, rr[k], uu[k], ff[k], 0);
         line(b + 3, 0, 0, 0, 1);
@@ -337,9 +323,13 @@ void Paints::frame(ID3D11DeviceContext* x, const PaintFrame& q) {
     std::memcpy(s[0], &q.sunColor, 12);
     std::memcpy(s[1], &q.sun, 12);
     climb(x, cb_[kSun].Get(), s, sizeof s);
-    // Most Low programs of what others hold have the sun as their only light, without shadows: the sun of Ascent (color of the file x
-    // intensity 7 / pi) reaches them in the shade too.
-    constexpr float kOpenSun[3] = {2.228f, 1.454f, .704f};
+    const float sunSum = q.sunColor.x + q.sunColor.y + q.sunColor.z;
+    const float kOpenScale = 7.f / 3.14159265f;
+    const float kOpenSun[3] = {
+        sunSum > .01f ? q.sunColor.x * kOpenScale : 2.228f,
+        sunSum > .01f ? q.sunColor.y * kOpenScale : 1.454f,
+        sunSum > .01f ? q.sunColor.z * kOpenScale : .704f
+    };
     std::memcpy(s[0], kOpenSun, 12);
     climb(x, openSun_.Get(), s, sizeof s);
     float l[32][4]{};
@@ -352,10 +342,7 @@ void Paints::frame(ID3D11DeviceContext* x, const PaintFrame& q) {
     reflection_ = q.reflection;
 }
 
-// piece option that tells the vertex program to add the material's displacement (World Position Offset). Without it the mesh
-// stays still, and the Kuronami water shell becomes a black strip instead of shrinking.
 constexpr unsigned kMoveVertex = 0x8000;
-// and the one that tells it that the piece is mirrored
 constexpr unsigned kMirrored = 64;
 
 void Paints::piece(ID3D11DeviceContext* x, const BoneMatrices& bones, size_t n, const Matrix& root,
@@ -382,8 +369,6 @@ void Paints::piece(ID3D11DeviceContext* x, const BoneMatrices& bones, size_t n, 
         std::memcpy(p[k + 1], &largest, 12);
     }
     p[48][3] = p[49][3] = 1;
-    // Half box of the piece on the world axes (ObjectBounds) and its radius: it is the height that fills the SplashX water tanks.
-    // With zero here, everything above the middle would be empty.
     const Vec3 side = (largest - smallest) * .5f;
     const float ll[3] = {side.x, side.y, side.z};
     float radius = 0;
@@ -397,10 +382,6 @@ void Paints::piece(ID3D11DeviceContext* x, const BoneMatrices& bones, size_t n, 
     climb(x, cb_[kPiece].Get(), p, sizeof p);
 }
 
-// owner: matrix of the effect when the emitter lives in its space. The material rotates the sheet around this piece's axes (the
-// Phaseguard screen tilts up 32 degrees this way); with the identity it came out lying down.
-// place: even out of its own space, the game tells the material where the effect is. The Spectrum lines take their color from it;
-// with zero they stayed green forever.
 void Paints::released(ID3D11DeviceContext* x, const Matrix* owner, const Vec3& place) {
     float p[64][4]{};
     mirrored = owner && isMirrored(*owner);
@@ -428,7 +409,6 @@ void Paints::rigid(ID3D11DeviceContext* x, const Paint& p, ID3D11ShaderResourceV
         if (a.search[k] >= 0) x->VSSetShaderResources(UINT(a.search[k]), 1, &search[k]);
 }
 
-// When zeroed, every model with a flipbook image always read its corner: the flame of the Elderflame equip did not appear.
 void Paints::mesh(ID3D11DeviceContext* x, int columns, int lines) {
     float z[16][4]{};
     z[0][0] = 1.f / float(std::max(1, columns));

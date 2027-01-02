@@ -14,7 +14,6 @@ namespace {
     }
 }
 
-// done: how much of it is ready, from 0 to 1
 void App::loadingPicture(float done, float alpha) {
     HudArt& art = gameHud.art;
     const std::string map = textOf(level.name);
@@ -23,7 +22,6 @@ void App::loadingPicture(float done, float alpha) {
     const float wide = art.width();
     art.rect({0, 0}, {wide, 1080}, HudColor{0, 0, 0, alpha});
     art.cover(image, {0, 0}, {wide, 1080}, HudColor{1, 1, 1, alpha});
-    // darker where the letters are
     const HudColor none = MenuKit::dark(0), full = MenuKit::dark(.72f * alpha);
     kit.skewed(0, wide, 0, 460, 0, {full, full, none, none});
     kit.skewed(0, wide, 820, 1080, 0, {none, none, full, full});
@@ -54,7 +52,6 @@ void App::loadingPicture(float done, float alpha) {
     art.rect({76, 1025}, {line * std::clamp(done, 0.f, 1.f), 4}, MenuKit::green(alpha));
 }
 
-// Does the jobs, each one in its thread, while the window goes on being drawn.
 void App::whileLoading(const std::vector<std::function<void()>>& jobs) {
     std::vector<std::future<void>> going;
     for (const auto& job : jobs) going.push_back(std::async(std::launch::async, job));
@@ -69,6 +66,7 @@ void App::whileLoading(const std::vector<std::function<void()>>& jobs) {
             DispatchMessageW(&m);
         }
         const double t = now();
+        if (program.net.mode() != net::Mode::Offline) program.net.keepalive(t);
         drawLoading(float(std::min(t - std::exchange(before, t), .05)));
         limiter.waitFor(settings.menuFps > 0 ? settings.menuFps : 240);
     } while (working());
@@ -76,7 +74,6 @@ void App::whileLoading(const std::vector<std::function<void()>>& jobs) {
     if (test.on && gameHud.art.ready()) renderer.saveBmp((test.folder / L"loading.bmp").wstring());
 }
 
-// The bar never stops nor jumps: it goes after what is already done and, between one thing and the next, a little farther.
 void App::drawLoading(float gap) {
     if (!gameHud.art.ready()) return;
     const float ahead = std::min(loadingDone + .12f, .96f);
@@ -93,11 +90,10 @@ void App::drawLoading(float gap) {
     loadingLeft = 1;
 }
 
-// The bar fills up and the picture goes away over the place, already open.
 void App::leaveLoading() {
     if (loadingLeft <= 0 || !gameHud.art.ready()) return;
-    constexpr float kFills = .3f, kLeaves = .35f;  // seconds, from nothing to full
-    const float step = std::min(dt, .034f);  // the first frames are slow
+    constexpr float kFills = .3f, kLeaves = .35f;
+    const float step = std::min(dt, .034f);
     if (loadingShown < 1) loadingShown = std::min(1.f, loadingShown + step / kFills);
     else loadingLeft -= step / kLeaves;
     const float left = std::max(loadingLeft, 0.f);

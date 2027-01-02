@@ -44,7 +44,6 @@ void App::generalPage() {
     kit.inside(true);
     kit.enabled(settings.outline > 0);
     int color = int(settings.outlineColor);
-    // in the order of BotHighlight
     if (kit.dropdown("Enemy Highlight Color", color, {"Red (Default)", "Purple (Tritanopia)", "Yellow (Deuteranopia)"})) settings.outlineColor = float(color);
     kit.enabled(true);
     kit.inside(false);
@@ -124,7 +123,6 @@ void App::controlsPage() {
     kit.endList();
 }
 
-// The window always covers the monitor: what changes is the size of what is drawn, stretched to it.
 void App::resolutionRow() {
     struct Shape { int w, h; const char* name; };
     static constexpr Shape kKnown[]{
@@ -168,6 +166,20 @@ void App::videoPage() {
     if (kit.slider("Render Scale", scale, 50, 200, "Of the world only. Below 100: more FPS and less detail. Above it: smoother edges and fewer FPS.", nullptr, "%"))
         settings.renderScale = float(scale);
     kit.onOff("VSync", settings.vsync, "Locks presentation to your monitor refresh rate to eliminate tearing and smooth frame pacing.");
+    kit.section("GRAPHICS QUALITY");
+    int qual = std::clamp(int(settings.graphicsQuality), 0, 3);
+    if (kit.dropdown("Graphics Preset", qual, {"Low (VALORANT Low)", "Medium", "High (VALORANT Max)", "Ultra+ (Enhanced)"},
+            "Low matches stock VALORANT Low. High matches VALORANT Max (normals, reflections, full props, bloom). Ultra+ adds SSAO, soft Poisson shadows, stylized filmic grading, and RCAS sharpening."))
+        settings.graphicsQuality = float(qual);
+    kit.inside(true);
+    kit.enabled(qual >= 1);
+    kit.onOff("Bloom", settings.bloom, "HDR glow around bright lights, weapon skins, and finishers (Medium and above).");
+    kit.onOff("Anti-Aliasing (FXAA)", settings.antiAliasing, "Smooths jagged geometry edges without blurring textures.");
+    kit.enabled(qual >= 3);
+    kit.onOff("Ambient Occlusion (SSAO)", settings.ssao, "Ultra+ contact shadows in corners, walls, and props.");
+    kit.onOff("Crisp Sharpening (RCAS)", settings.sharpen, "Ultra+ contrast-adaptive sharpening for razor-sharp bricks, skins, and distant targets.");
+    kit.enabled(true);
+    kit.inside(false);
     kit.section("LIMIT FPS");
     fps("Max FPS in Game", settings.gameFps);
     fps("Max FPS in Menus", settings.menuFps);
