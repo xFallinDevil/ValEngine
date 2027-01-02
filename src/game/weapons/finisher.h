@@ -27,7 +27,7 @@ public:
     void stop(Sound& sound);
 
     void draw(Renderer& v, const Camera& cam, const Light& light, const Vec3& air, float sunVisible, const Vec3& sun,
-        ID3D11ShaderResourceView* reflection, float dt);
+        ID3D11ShaderResourceView* reflection, float dt, const BotSkeleton* victimSkel = nullptr, const BotPose* victimPose = nullptr);
 
     bool isReady() const { return ready_; }
     bool hasFinisher() const { return activePack_ && activePack_->hasFinisher; }

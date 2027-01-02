@@ -1,5 +1,6 @@
 using System.Numerics;
 using System.Text;
+using System.Text.RegularExpressions;
 using CUE4Parse.FileProvider;
 using CUE4Parse.UE4.Assets;
 using CUE4Parse.UE4.Assets.Exports;
@@ -9,7 +10,7 @@ using CUE4Parse.UE4.Assets.Objects;
 using CUE4Parse.UE4.Objects.Core.Math;
 using CUE4Parse.UE4.Objects.UObject;
 
-// Extracts full world-space weapon finishers from FXC_Finisher_*_Victim blueprints into data/finishers/<key>.fin:
+// Extracts full world-space weapon finishers from FXC_* finisher blueprints into data/finishers/<stem>.fin:
 // Format "TRFp":
 //   int hasFinisher (0 or 1); if 1:
 //   Map.WriteMaterials; Paints.Write;
@@ -24,16 +25,67 @@ sealed partial class Weapon {
     public static int ChromaVariantIndex(string? chroma) {
         if (string.IsNullOrEmpty(chroma)) return 0;
         var b = Brief(chroma);
-        var m = System.Text.RegularExpressions.Regex.Match(b, @"_v(\d+)_", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        if (!m.Success) m = System.Text.RegularExpressions.Regex.Match(b, @"_v(\d+)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        var m = Regex.Match(b, @"_v(\d+)_", RegexOptions.IgnoreCase);
+        if (!m.Success) m = Regex.Match(b, @"_v(\d+)$", RegexOptions.IgnoreCase);
         return m.Success && int.TryParse(m.Groups[1].Value, out var v) ? v : 0;
+    }
+
+    static bool IsFinisherAssetPath(string p) {
+        if (!p.Contains("/Finishers/", StringComparison.OrdinalIgnoreCase)) return false;
+        var b = Brief(p);
+        if (!b.StartsWith("FXC_", StringComparison.OrdinalIgnoreCase)) return false;
+        if (b.Equals("FXC_Finisher_Base_Victim", StringComparison.OrdinalIgnoreCase)
+            || b.Equals("FXC_Finisher_Base_Victim_Master", StringComparison.OrdinalIgnoreCase)
+            || b.EndsWith("_Audio", StringComparison.OrdinalIgnoreCase)
+            || b.EndsWith("_Emote", StringComparison.OrdinalIgnoreCase)
+            || b.EndsWith("_Emote_Base", StringComparison.OrdinalIgnoreCase)
+            || b.EndsWith("_Destructible", StringComparison.OrdinalIgnoreCase))
+            return false;
+        return true;
+    }
+
+    static bool IsArtSubAsset(string p) {
+        var b = Brief(p);
+        return b.EndsWith("_Art", StringComparison.OrdinalIgnoreCase)
+            || b.EndsWith("_PortalArt", StringComparison.OrdinalIgnoreCase)
+            || b.EndsWith("_Portal_Art", StringComparison.OrdinalIgnoreCase)
+            || Regex.IsMatch(b, @"_Art_v0?\d+$", RegexOptions.IgnoreCase);
+    }
+
+    static bool MatchesVariantSuffix(string p, int variant) =>
+        variant > 0 && Regex.IsMatch(Brief(p), $@"(?:_v0?{variant}|VictimV0?{variant})(?:_|$)", RegexOptions.IgnoreCase);
+
+    static string? RedirectFinisherHandler(DefaultFileProvider game, string? fxc) {
+        if (string.IsNullOrEmpty(fxc) || !Brief(fxc).Contains("Handler", StringComparison.OrdinalIgnoreCase)) return fxc;
+        if (!game.TryLoadPackage(fxc, out _)) return fxc;
+        var chain = Stats.Inheritance(Stats.Standard(game, fxc)).ToList();
+        foreach (var field in new[] { "Complete Finisher", "Incomplete Finisher" }) {
+            if (Stats.Package(Stats.Value(chain, field)) is {} target && IsFinisherAssetPath(target)
+                && game.TryLoadPackage(target, out _))
+                return target;
+        }
+        return fxc;
+    }
+
+    static string? PickBestFinisher(List<string> candidates, int variant) {
+        if (candidates.Count == 0) return null;
+        var distinct = candidates.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var primary = distinct.Where(p => !IsArtSubAsset(p)).ToList();
+        var pool = primary.Count > 0 ? primary : distinct;
+        string? Pick(Func<string, bool> pred) => pool.FirstOrDefault(pred);
+        if (variant > 0) {
+            var exact = Pick(p => p.Contains("Victim", StringComparison.OrdinalIgnoreCase) && MatchesVariantSuffix(p, variant))
+                ?? Pick(p => MatchesVariantSuffix(p, variant));
+            if (exact != null) return exact;
+        }
+        return Pick(p => p.Contains("Victim", StringComparison.OrdinalIgnoreCase) && !Regex.IsMatch(Brief(p), @"_v0?[1-9](?:_|$)", RegexOptions.IgnoreCase))
+            ?? Pick(p => p.Contains("Victim", StringComparison.OrdinalIgnoreCase))
+            ?? Pick(p => !Regex.IsMatch(Brief(p), @"_v0?[1-9](?:_|$)", RegexOptions.IgnoreCase))
+            ?? pool[0];
     }
 
     static string? FindFinisherFxc(DefaultFileProvider game, string chroma, string level) {
         var variant = ChromaVariantIndex(chroma);
-        bool IsFinisherPath(string p) => p.Contains("/Finishers/", StringComparison.OrdinalIgnoreCase)
-            && Brief(p).StartsWith("FXC_Finisher_", StringComparison.OrdinalIgnoreCase);
-
         var candidates = new List<string>();
         void ScanPackage(string pkg) {
             if (string.IsNullOrEmpty(pkg) || !game.TryLoadPackage(pkg, out _)) return;
@@ -43,24 +95,24 @@ sealed partial class Weapon {
                     var pname = prop.Name.Text;
                     if (pname.Contains("Finisher", StringComparison.OrdinalIgnoreCase)
                         || pname.Contains("DeathReaction", StringComparison.OrdinalIgnoreCase)) {
-                        if (Stats.Package(prop.Tag?.GenericValue) is {} hit && IsFinisherPath(hit)) candidates.Add(hit);
+                        if (Stats.Package(prop.Tag?.GenericValue) is {} hit && IsFinisherAssetPath(hit)) candidates.Add(hit);
                     }
                     if (pname is "EffectContainerOverrides" or "EffectOverrides") {
                         foreach (var (k, v) in Effects.Map(prop.Tag?.GenericValue))
                             if ((k.Contains("Finisher", StringComparison.OrdinalIgnoreCase)
-                                || (Stats.Package(v) is {} vp && IsFinisherPath(vp)))
-                                && Stats.Package(v) is {} to && IsFinisherPath(to))
+                                || (Stats.Package(v) is {} vp && IsFinisherAssetPath(vp)))
+                                && Stats.Package(v) is {} to && IsFinisherAssetPath(to))
                                 candidates.Add(to);
                     }
                 }
                 if (o.Owner is IoPackage io) {
                     foreach (var imp in io.ImportedPackages.Value) {
                         if (imp == null) continue;
-                        if (IsFinisherPath(imp.Name)) candidates.Add(imp.Name);
+                        if (IsFinisherAssetPath(imp.Name)) candidates.Add(imp.Name);
                         if (imp.Name.Contains("Finisher", StringComparison.OrdinalIgnoreCase)
-                            && !IsFinisherPath(imp.Name) && game.TryLoadPackage(imp.Name, out var sub) && sub is IoPackage subIo) {
+                            && !IsFinisherAssetPath(imp.Name) && game.TryLoadPackage(imp.Name, out var sub) && sub is IoPackage subIo) {
                             foreach (var imp2 in subIo.ImportedPackages.Value)
-                                if (imp2 != null && IsFinisherPath(imp2.Name)) candidates.Add(imp2.Name);
+                                if (imp2 != null && IsFinisherAssetPath(imp2.Name)) candidates.Add(imp2.Name);
                         }
                     }
                 }
@@ -70,18 +122,8 @@ sealed partial class Weapon {
         ScanPackage(chroma);
         ScanPackage(level);
 
-        if (candidates.Count > 0) {
-            var distinct = candidates.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-            string? Pick(Func<string, bool> pred) => distinct.FirstOrDefault(pred);
-            if (variant > 0) {
-                var vsuf = $"_V{variant}";
-                var exact = Pick(p => p.Contains("Victim", StringComparison.OrdinalIgnoreCase)
-                    && p.EndsWith(vsuf, StringComparison.OrdinalIgnoreCase))
-                    ?? Pick(p => p.EndsWith(vsuf, StringComparison.OrdinalIgnoreCase));
-                if (exact != null) return exact;
-            }
-            return Pick(p => p.Contains("Victim", StringComparison.OrdinalIgnoreCase)) ?? distinct[0];
-        }
+        if (candidates.Count > 0)
+            return RedirectFinisherHandler(game, PickBestFinisher(candidates, variant));
 
         var parts = chroma.Split('/', StringSplitOptions.RemoveEmptyEntries);
         foreach (var seg in parts.Reverse()) {
@@ -91,17 +133,12 @@ sealed partial class Weapon {
             var prefix = $"ShooterGame/Content/Equippables/Finishers/{seg}/";
             var matches = game.Files.Keys.Where(k => k.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
                 && k.EndsWith(".uasset", StringComparison.OrdinalIgnoreCase)
-                && Path.GetFileName(k).StartsWith("FXC_Finisher_", StringComparison.OrdinalIgnoreCase))
-                .Select(k => "/Game" + k["ShooterGame/Content".Length..^".uasset".Length]).ToList();
+                && Path.GetFileName(k).StartsWith("FXC_", StringComparison.OrdinalIgnoreCase))
+                .Select(k => "/Game" + k["ShooterGame/Content".Length..^".uasset".Length])
+                .Where(IsFinisherAssetPath)
+                .ToList();
             if (matches.Count == 0) continue;
-            if (variant > 0) {
-                var vsuf = $"_V{variant}";
-                var exact = matches.FirstOrDefault(p => p.Contains("Victim", StringComparison.OrdinalIgnoreCase)
-                    && p.EndsWith(vsuf, StringComparison.OrdinalIgnoreCase))
-                    ?? matches.FirstOrDefault(p => p.EndsWith(vsuf, StringComparison.OrdinalIgnoreCase));
-                if (exact != null) return exact;
-            }
-            return matches.FirstOrDefault(p => p.Contains("Victim", StringComparison.OrdinalIgnoreCase)) ?? matches[0];
+            return RedirectFinisherHandler(game, PickBestFinisher(matches, variant));
         }
         return null;
     }
@@ -226,6 +263,7 @@ sealed partial class Weapon {
         wObj.mats.Largest = 1024;
         var part = new Effects(game, variant);
         var addedPs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var psPackages = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var sounds = new List<string>();
         var soundSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -237,14 +275,21 @@ sealed partial class Weapon {
         string? victimAnimPkg = null;
         float skyDim = 0.20f;
 
-        var skelProps = new List<(string MeshPkg, string? AnimPkg, Pose Local, float Delay)>();
+        var skelProps = new List<(string MeshPkg, string? AnimPkg, string[] Overrides, Pose Local, float Delay)>();
         var staticProps = new List<(string MeshPkg, string[] Overrides, Pose Local, float Delay)>();
-        var seenComps = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        void AddParticle(string pkg, double[] pos, double[] rot, double[] scale, float lag) {
-            if (!addedPs.Add(pkg) || !game.TryLoadPackage(pkg, out var p)) return;
-            if (!p.GetExports().Any(e => e.ExportType == "ParticleSystem")) return;
-            part.Newer("finisher", pkg, "", pos, rot, scale, 0, Math.Max(0f, lag));
+        bool IsParticlePackage(string pkg) {
+            if (string.IsNullOrEmpty(pkg) || !game.TryLoadPackage(pkg, out var p)) return false;
+            return p.GetExports().Any(e => e.ExportType == "ParticleSystem");
+        }
+
+        void AddParticle(string pkg, string point, double[] pos, double[] rot, double[] scale, float lag,
+            object? color = null, object? swaps = null) {
+            if (string.IsNullOrEmpty(pkg) || !IsParticlePackage(pkg)) return;
+            var dedup = $"{pkg}|{point}|{Math.Round(lag, 2)}|{Math.Round(pos[0])},{Math.Round(pos[1])},{Math.Round(pos[2])}";
+            if (!addedPs.Add(dedup)) return;
+            psPackages.Add(pkg);
+            part.Newer("finisher", pkg, point, pos, rot, scale, 0, Math.Max(0f, lag), -1, null, color, swaps, variant > 0);
         }
 
         void AddSound(string name) {
@@ -252,26 +297,172 @@ sealed partial class Weapon {
             if (soundSeen.Add(name)) sounds.Add(name);
         }
 
-        static bool IsHelperMesh(string compName, string meshPkg) {
+        static bool IsPreviewOrHelperMesh(string compName, string meshPkg, string[] overrides, bool hiddenInGame) {
             var cn = compName.ToLowerInvariant();
             var mn = Brief(meshPkg).ToLowerInvariant();
-            return cn.Contains("occluder") || cn.Contains("rendertarget") || cn.Contains("rangemarker")
-                || cn.Contains("trigger") || cn.Contains("collider") || mn == "sphere" || mn == "cube"
-                || mn == "plane" || mn == "cylinder";
+            if (cn.Contains("occluder") || cn.Contains("rendertarget") || cn.Contains("rangemarker")
+                || cn.Contains("trigger") || cn.Contains("collider") || cn.Contains("capturemodel")
+                || cn.Contains("zpass") || cn.Contains("original body"))
+                return true;
+            if (mn.Contains("filpcubeplane") || mn.Contains("filpzpassplane") || mn == "skeletalcube"
+                || mn.StartsWith("tp_hunter_") || mn.StartsWith("tp_core_newbase") || mn.StartsWith("tp_core_newfemale"))
+                return true;
+            if ((mn == "sphere" || mn == "cube" || mn == "plane" || mn == "cylinder")
+                && (hiddenInGame || overrides.Length == 0 || overrides.All(string.IsNullOrEmpty)))
+                return true;
+            return false;
         }
 
-        static bool TryReadFloat(UObject obj, string name, out float value) {
+        static bool TryReadFloatVal(object? raw, out float value) {
             value = 0;
-            var raw = obj.Properties.FirstOrDefault(p => p.Name.Text == name)?.Tag?.GenericValue;
+            raw = Effects.Inside(raw);
             if (raw is float f) { value = f; return true; }
             if (raw is double d) { value = (float)d; return true; }
             if (raw is int iv) { value = iv; return true; }
             return false;
         }
 
-        var chain = Stats.Inheritance(Stats.Standard(game, fxc));
+        static bool TryReadFloat(IEnumerable<UObject> objs, string name, out float value) {
+            foreach (var obj in objs) {
+                var raw = obj.Properties.FirstOrDefault(p => p.Name.Text.Equals(name, StringComparison.OrdinalIgnoreCase))?.Tag?.GenericValue;
+                if (TryReadFloatVal(raw, out value)) return true;
+            }
+            value = 0;
+            return false;
+        }
+
+        static bool ReadBool(IEnumerable<UObject> objs, string name, bool def) {
+            foreach (var obj in objs)
+                if (obj.TryGetValue(out bool v, name)) return v;
+            return def;
+        }
+
+        static Vector3 ReadVec3(IEnumerable<UObject> objs, string name, Vector3 def) {
+            foreach (var obj in objs)
+                if (obj.TryGetValue(out FVector v, name)) return new((float)v.X, (float)v.Y, (float)v.Z);
+            return def;
+        }
+
+        static Quaternion ReadRotQ(IEnumerable<UObject> objs, string name) {
+            foreach (var obj in objs)
+                if (obj.TryGetValue(out FRotator r, name)) {
+                    var q = r.Quaternion();
+                    return new((float)q.X, (float)q.Y, (float)q.Z, (float)q.W);
+                }
+            return Quaternion.Identity;
+        }
+
+        static string[] ReadOverrides(IEnumerable<UObject> objs) {
+            string[] best = [];
+            foreach (var obj in objs) {
+                if (!obj.TryGetValue(out FPackageIndex[] ovArr, "OverrideMaterials") || ovArr.Length == 0) continue;
+                if (best.Length < ovArr.Length) Array.Resize(ref best, ovArr.Length);
+                for (var i = 0; i < ovArr.Length; i++) {
+                    if (string.IsNullOrEmpty(best[i])) {
+                        var p = ovArr[i]?.ResolvedObject?.GetPathName() ?? "";
+                        if (!string.IsNullOrEmpty(p)) best[i] = p;
+                    }
+                }
+            }
+            return best;
+        }
+
+        static double[] VecToArr(object? raw, double def) => Effects.Inside(raw) switch {
+            FVector v => [v.X, v.Y, v.Z],
+            _ => [def, def, def]
+        };
+
+        static double[] RotToQuatArr(object? raw) => Effects.Inside(raw) switch {
+            FQuat q => [q.X, q.Y, q.Z, q.W],
+            FRotator r => r.Quaternion() is var q ? [q.X, q.Y, q.Z, q.W] : [0, 0, 0, 1],
+            _ => [0, 0, 0, 1]
+        };
+
+        void ReadParticleInfoStruct(FStructFallback fs, string targetPrefix, float lag, double[] fallbackPos) {
+            var psPkg = Stats.Package(Effects.Field(fs, "Particle"))
+                ?? Stats.Package(Effects.Field(fs, "ParticleSystem"))
+                ?? Stats.Package(Effects.Field(fs, "Template"));
+            if (psPkg == null) return;
+            var attach = Effects.Name(Effects.Field(fs, "VFXAttachPoint"));
+            if (attach == "None") attach = "";
+            var pt = !string.IsNullOrEmpty(attach) && !string.IsNullOrEmpty(targetPrefix) ? $"{targetPrefix}>{attach}" : attach;
+            double[] loc = Effects.Field(fs, "ParticleSpawnLocationOffset") is {} l0 ? VecToArr(l0, 0) : fallbackPos;
+            double[] rot = Effects.Field(fs, "ParticleSpawnRotationOffset") is {} r0 ? RotToQuatArr(r0) : [0, 0, 0, 1];
+            double[] sc = Effects.Field(fs, "Scale") is {} s0 ? VecToArr(s0, 1) : [1, 1, 1];
+            var col = Effects.Field(fs, "Variant") ?? Effects.Field(fs, "VariantColor");
+            var sw = Effects.Field(fs, "ParticleOverrides");
+            AddParticle(psPkg, pt, loc, rot, sc, lag, col, sw);
+        }
+
+        // Extracts timed AnimNotify particle effects (PlayParticle_Notify_C, PlayParticle_FinisherObject_Notify_C,
+        // AnimNotify_PlayParticleEffect, AnimNotifyState_TimedParticleEffect) from a Montage and/or AnimSequence.
+        var scannedAnims = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void CollectAnimNotifies(string? animPkg, string targetPrefix, float baseDelay) {
+            if (string.IsNullOrEmpty(animPkg) || !scannedAnims.Add($"{animPkg}|{targetPrefix}")
+                || !game.TryLoadPackage(animPkg, out var pkg)) return;
+            var subSeqs = new List<string>();
+            foreach (var exp in pkg.GetExports()) {
+                // Discover underlying AnimSequences inside a Montage's SlotAnimTracks
+                if (exp.Properties.FirstOrDefault(p => p.Name.Text == "SlotAnimTracks")?.Tag?.GenericValue is UScriptArray tracks) {
+                    foreach (var tr in tracks.Properties) {
+                        if (Effects.Inside(tr.GenericValue) is not FStructFallback tf) continue;
+                        if (tf.Properties.FirstOrDefault(p => p.Name.Text == "AnimTrack")?.Tag?.GenericValue is FStructFallback at
+                            && at.Properties.FirstOrDefault(p => p.Name.Text == "AnimSegments")?.Tag?.GenericValue is UScriptArray segs) {
+                            foreach (var sg in segs.Properties)
+                                if (Effects.Inside(sg.GenericValue) is FStructFallback sf
+                                    && Stats.Package(sf.Properties.FirstOrDefault(p => p.Name.Text == "AnimReference")?.Tag?.GenericValue) is {} seqPkg)
+                                    subSeqs.Add(seqPkg);
+                        }
+                    }
+                }
+                if (exp.Properties.FirstOrDefault(p => p.Name.Text == "Notifies")?.Tag?.GenericValue is not UScriptArray notifies) continue;
+                foreach (var nItem in notifies.Properties) {
+                    if (Effects.Inside(nItem.GenericValue) is not FStructFallback nf) continue;
+                    float trig = 0f;
+                    if (TryReadFloatVal(nf.Properties.FirstOrDefault(p => p.Name.Text == "LinkValue")?.Tag?.GenericValue, out var lv)) trig = lv;
+                    else if (TryReadFloatVal(nf.Properties.FirstOrDefault(p => p.Name.Text == "SegmentBeginTime")?.Tag?.GenericValue, out var sb)) trig = sb;
+                    float lag = Math.Max(0f, baseDelay + trig);
+
+                    UObject? nObj = (nf.Properties.FirstOrDefault(p => p.Name.Text == "Notify")?.Tag?.GenericValue as FPackageIndex)?.Load()
+                        ?? (nf.Properties.FirstOrDefault(p => p.Name.Text == "NotifyStateClass")?.Tag?.GenericValue as FPackageIndex)?.Load();
+                    if (nObj == null) continue;
+
+                    // 1) Riot PlayParticle_Notify_C: has "Particle Info" struct array
+                    if (nObj.Properties.FirstOrDefault(p => p.Name.Text is "Particle Info" or "ParticleInfo")?.Tag?.GenericValue is UScriptArray pArr) {
+                        foreach (var pItem in pArr.Properties)
+                            if (Effects.Inside(pItem.GenericValue) is FStructFallback pfs)
+                                ReadParticleInfoStruct(pfs, targetPrefix, lag, [0, 0, 0]);
+                        continue;
+                    }
+
+                    // 2) PlayParticle_FinisherObject_Notify_C / UE AnimNotify_PlayParticleEffect / AnimNotifyState_TimedParticleEffect
+                    var tpl = Stats.Package(nObj.Properties.FirstOrDefault(p =>
+                        p.Name.Text is "PSTemplate" or "Particle Template" or "ParticleTemplate" or "Template" or "Particle")?.Tag?.GenericValue);
+                    if (tpl != null) {
+                        var sock = Effects.Name(nObj.Properties.FirstOrDefault(p =>
+                            p.Name.Text is "SocketName" or "Socket Name" or "Attach Point" or "VFXAttachPoint")?.Tag?.GenericValue);
+                        if (sock == "None") sock = "";
+                        var pt = !string.IsNullOrEmpty(sock) && !string.IsNullOrEmpty(targetPrefix) ? $"{targetPrefix}>{sock}" : sock;
+                        var loc = VecToArr(nObj.Properties.FirstOrDefault(p =>
+                            p.Name.Text is "LocationOffset" or "Location Offset")?.Tag?.GenericValue, 0);
+                        var rot = RotToQuatArr(nObj.Properties.FirstOrDefault(p =>
+                            p.Name.Text is "RotationOffset" or "Rotation Offset")?.Tag?.GenericValue);
+                        var sc = VecToArr(nObj.Properties.FirstOrDefault(p => p.Name.Text == "Scale")?.Tag?.GenericValue, 1);
+                        AddParticle(tpl, pt, loc, rot, sc, lag);
+                    }
+                }
+            }
+            foreach (var sub in subSeqs) CollectAnimNotifies(sub, targetPrefix, baseDelay);
+        }
+
+        // Walk inheritance chain (child -> parent) and group component overrides by component name so child chroma
+        // overrides (OverrideMaterials, AnimationData) merge cleanly with parent SkeletalMesh/StaticMesh/Template/Transform!
+        var chain = Stats.Inheritance(Stats.Standard(game, fxc)).ToList();
+        var compOrder = new List<string>();
+        var compChains = new Dictionary<string, List<UObject>>(StringComparer.OrdinalIgnoreCase);
+
         foreach (var o in chain) {
-            if (!foundHideTime && TryReadFloat(o, "HideCorpseTime", out var hct) && hct > 0f) {
+            if (!foundHideTime && TryReadFloat([o], "HideCorpseTime", out var hct) && hct > 0f) {
                 hideCorpseTime = hct;
                 foundHideTime = true;
             }
@@ -279,97 +470,143 @@ sealed partial class Weapon {
                 hideCorpse = hc;
                 foundHideCorpse = true;
             }
-
             if (o.Owner == null) continue;
             foreach (var e in o.Owner.GetExports()) {
-                // Victim body animation component (closest child blueprint wins)
                 if (victimAnimPkg == null && e.ExportType.StartsWith("Comp_FXC_PlayAnimation_", StringComparison.OrdinalIgnoreCase)
                     && e.ExportType.Contains("ShooterCharacter", StringComparison.OrdinalIgnoreCase)) {
                     if (Stats.Package(Stats.Value([e], "3P_Animation")) is {} animPkg && game.TryLoadPackage(animPkg, out _)) {
                         victimAnimPkg = animPkg;
-                        if (TryReadFloat(e, "3P_PlayRate", out var pr) && pr > 0.05f) victimPlayRate = pr;
+                        if (TryReadFloat([e], "3P_PlayRate", out var pr) && pr > 0.05f) victimPlayRate = pr;
                     }
                 }
                 if (e.ExportType == "PostProcessComponent" && e.GetOrDefault("bVisible", true)) skyDim = 0.30f;
 
-                float lag = 0;
-                double[] pos = [0, 0, 0], rot = [0, 0, 0, 1], scale = [1, 1, 1];
-                if (TryReadFloat(e, "DelayBeforeAutoStart", out var d0)) lag = d0;
-                else if (TryReadFloat(e, "InitialDelay", out var d1)) lag = d1;
-                else if (TryReadFloat(e, "Delay", out var d2)) lag = d2;
-                var locV = Vector3.Zero;
-                var rotQ = Quaternion.Identity;
-                var scV = Vector3.One;
-                if (e.TryGetValue(out FVector loc, "RelativeLocation")) {
-                    pos = [loc.X, loc.Y, loc.Z];
-                    locV = new((float)loc.X, (float)loc.Y, (float)loc.Z);
-                }
-                if (e.TryGetValue(out FRotator r, "RelativeRotation")) {
-                    var q = r.Quaternion();
-                    rot = [q.X, q.Y, q.Z, q.W];
-                    rotQ = new((float)q.X, (float)q.Y, (float)q.Z, (float)q.W);
-                }
-                if (e.TryGetValue(out FVector sc, "RelativeScale3D")) {
-                    scale = [sc.X, sc.Y, sc.Z];
-                    scV = new((float)sc.X, (float)sc.Y, (float)sc.Z);
-                }
-
-                // Visible animated SkeletalMeshComponent props (e.g. DemonStone chains, Reaver hand, etc.)
-                if (e.ExportType == "SkeletalMeshComponent" && seenComps.Add(e.Name)) {
-                    var visible = e.GetOrDefault("bVisible", true) && !e.GetOrDefault("bHiddenInGame", false);
-                    var skelPkg = Stats.Package(Stats.Value([e], "SkeletalMesh")) ?? Stats.Package(Stats.Value([e], "SkinnedAsset"));
-                    if (visible && skelPkg != null && scV.Length() > 0.05f && game.TryLoadPackage(skelPkg, out _)) {
-                        string? animPkg = null;
-                        if (Effects.Inside(Stats.Value([e], "AnimationData")) is FStructFallback ad)
-                            animPkg = Stats.Package(ad.Properties.FirstOrDefault(p => p.Name.Text == "AnimToPlay")?.Tag?.GenericValue);
-                        skelProps.Add((skelPkg, animPkg, new Pose(rotQ, locV, scV), Math.Max(0f, lag)));
+                if (e.ExportType is "SkeletalMeshComponent" or "StaticMeshComponent" or "ParticleSystemComponent"
+                    || e.ExportType.StartsWith("Comp_FXC_Finisher_ObjectSpawner", StringComparison.OrdinalIgnoreCase)) {
+                    if (!compChains.TryGetValue(e.Name, out var list)) {
+                        compOrder.Add(e.Name);
+                        compChains[e.Name] = list = [];
                     }
+                    list.Add(e);
                 }
 
-                // Visible StaticMeshComponent props (e.g. Voidborn portal frame)
-                if (e.ExportType == "StaticMeshComponent" && seenComps.Add(e.Name)) {
-                    var visible = e.GetOrDefault("bVisible", true) && !e.GetOrDefault("bHiddenInGame", false);
-                    var smPkg = Stats.Package(Stats.Value([e], "StaticMesh"));
-                    if (visible && smPkg != null && scV.Length() > 0.05f && !IsHelperMesh(e.Name, smPkg)
-                        && game.TryLoadPackage(smPkg, out var smp) && smp.GetExports().OfType<UStaticMesh>().Any()) {
-                        var ovs = new List<string>();
-                        if (e.TryGetValue(out FPackageIndex[] ovArr, "OverrideMaterials"))
-                            foreach (var ov in ovArr) ovs.Add(ov?.ResolvedObject?.GetPathName() ?? "");
-                        staticProps.Add((smPkg, [.. ovs], new Pose(rotQ, locV, scV), Math.Max(0f, lag)));
-                    }
-                }
-
+                // Scan sound events on any export
                 foreach (var prop in e.Properties) {
                     if (Stats.Package(prop.Tag?.GenericValue) is {} refPkg) {
                         var b = Brief(refPkg);
-                        if (prop.Name.Text is "Template" or "Particle" or "ParticleSystem" or "Template1P" or "Template3P"
-                            || refPkg.Contains("/VFX/", StringComparison.OrdinalIgnoreCase)) {
-                            AddParticle(refPkg, pos, rot, scale, lag);
-                        }
                         if (b.StartsWith("Play_", StringComparison.OrdinalIgnoreCase) && b.Contains("Finisher", StringComparison.OrdinalIgnoreCase))
                             AddSound(b);
                     }
-                    if (prop.Tag?.GenericValue is UScriptArray arr) {
-                        foreach (var item in arr.Properties) {
-                            if (Effects.Inside(item.GenericValue) is FStructFallback fs) {
-                                foreach (var sp in fs.Properties) {
-                                    if (Stats.Package(sp.Tag?.GenericValue) is {} subPkg) {
-                                        var sb = Brief(subPkg);
-                                        if (subPkg.Contains("/VFX/", StringComparison.OrdinalIgnoreCase))
-                                            AddParticle(subPkg, pos, rot, scale, lag);
-                                        if (sb.StartsWith("Play_", StringComparison.OrdinalIgnoreCase)
-                                            && sb.Contains("Finisher", StringComparison.OrdinalIgnoreCase))
-                                            AddSound(sb);
-                                    }
+                }
+            }
+        }
+
+        // Process merged components in declaration order (child overrides merged with parent templates)
+        foreach (var compName in compOrder) {
+            var cc = compChains[compName];
+            var type = cc[0].ExportType;
+            var locV = ReadVec3(cc, "RelativeLocation", Vector3.Zero);
+            var rotQ = ReadRotQ(cc, "RelativeRotation");
+            var scV = ReadVec3(cc, "RelativeScale3D", Vector3.One);
+            float lag = 0f;
+            if (TryReadFloat(cc, "DelayBeforeAutoStart", out var d0)) lag = d0;
+            else if (TryReadFloat(cc, "InitialDelay", out var d1)) lag = d1;
+            else if (TryReadFloat(cc, "Delay", out var d2)) lag = d2;
+
+            bool visible = ReadBool(cc, "bVisible", true);
+            bool hidden = ReadBool(cc, "bHiddenInGame", false);
+            var overrides = ReadOverrides(cc);
+
+            if (type == "SkeletalMeshComponent") {
+                var skelPkg = Stats.Package(Stats.Value(cc, "SkeletalMesh")) ?? Stats.Package(Stats.Value(cc, "SkinnedAsset"));
+                if (visible && !hidden && skelPkg != null && scV.Length() > 0.05f
+                    && !IsPreviewOrHelperMesh(compName, skelPkg, overrides, hidden)
+                    && game.TryLoadPackage(skelPkg, out _)) {
+                    string? animPkg = null;
+                    foreach (var ce in cc) {
+                        if (Effects.Inside(Stats.Value([ce], "AnimationData")) is FStructFallback ad
+                            && Stats.Package(ad.Properties.FirstOrDefault(p => p.Name.Text == "AnimToPlay")?.Tag?.GenericValue) is {} ap) {
+                            animPkg = ap;
+                            break;
+                        }
+                    }
+                    skelProps.Add((skelPkg, animPkg, overrides, new Pose(rotQ, locV, scV), Math.Max(0f, lag)));
+                }
+            } else if (type.StartsWith("Comp_FXC_Finisher_ObjectSpawner", StringComparison.OrdinalIgnoreCase)) {
+                var skelPkg = Stats.Package(Stats.Value(cc, "Spawned Mesh"));
+                var animPkg = Stats.Package(Stats.Value(cc, "Spawned Mesh Montage"))
+                    ?? Stats.Package(Stats.Value(cc, "Spawned Mesh Alternate Montage"));
+                if (skelPkg != null && game.TryLoadPackage(skelPkg, out _)) {
+                    var pos = locV;
+                    var rot = rotQ;
+                    if (ReadBool(cc, "Use Absolute Distance", false) && TryReadFloat(cc, "Absolute Distance To Target", out var dist) && dist > 1f) {
+                        pos = new Vector3(dist, 0f, 0f);
+                        rot = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI);
+                    }
+                    if (compName.Contains("Demon", StringComparison.OrdinalIgnoreCase) && TryReadFloat(chain, "Demon Spawn Time Delay", out var demonLag))
+                        lag = Math.Max(lag, demonLag);
+                    skelProps.Add((skelPkg, animPkg, overrides, new Pose(rot, pos, scV), Math.Max(0f, lag)));
+                }
+            } else if (type == "StaticMeshComponent") {
+                var smPkg = Stats.Package(Stats.Value(cc, "StaticMesh"));
+                if (visible && !hidden && smPkg != null && scV.Length() > 0.05f
+                    && !IsPreviewOrHelperMesh(compName, smPkg, overrides, hidden)
+                    && game.TryLoadPackage(smPkg, out var smp) && smp.GetExports().OfType<UStaticMesh>().Any()) {
+                    staticProps.Add((smPkg, overrides, new Pose(rotQ, locV, scV), Math.Max(0f, lag)));
+                }
+            } else if (type == "ParticleSystemComponent") {
+                if (compName.Contains("Preload", StringComparison.OrdinalIgnoreCase) && hidden) continue;
+                var tpl = Stats.Package(Stats.Value(cc, "Template"));
+                if (tpl != null) {
+                    if (compName.Contains("Orb", StringComparison.OrdinalIgnoreCase) && TryReadFloat(chain, "Orb Idle Delay", out var orbLag))
+                        lag = Math.Max(lag, orbLag);
+                    else if (compName.Contains("Candle", StringComparison.OrdinalIgnoreCase) && TryReadFloat(chain, "Candle Sequence Delay", out var cLag))
+                        lag = Math.Max(lag, cLag);
+                    else if (compName.Contains("Eye", StringComparison.OrdinalIgnoreCase) && TryReadFloat(chain, "Demon Eye Effects Activate Delay", out var eLag))
+                        lag = Math.Max(lag, eLag);
+                    else if (compName.Contains("Tree", StringComparison.OrdinalIgnoreCase) && TryReadFloat(chain, "Environment Trees Activate Delay", out var tLag))
+                        lag = Math.Max(lag, tLag);
+                    AddParticle(tpl, "", [locV.X, locV.Y, locV.Z], [rotQ.X, rotQ.Y, rotQ.Z, rotQ.W], [scV.X, scV.Y, scV.Z], lag);
+                }
+            }
+        }
+
+        // Scan Default__ properties & struct arrays (ParticleArray, Particle System, VFX Spawn, VFX_Clouds, etc.)
+        var defaultRelLoc = ReadVec3(chain, "VFX_Relativel_Location", Vector3.Zero);
+        foreach (var o in chain) {
+            foreach (var prop in o.Properties) {
+                if (Stats.Package(prop.Tag?.GenericValue) is {} refPkg) {
+                    var b = Brief(refPkg);
+                    if (b.StartsWith("Play_", StringComparison.OrdinalIgnoreCase) && b.Contains("Finisher", StringComparison.OrdinalIgnoreCase))
+                        AddSound(b);
+                    else if (IsParticlePackage(refPkg)) {
+                        double[] pLoc = [0, 0, 0];
+                        if (prop.Name.Text.Contains("Water", StringComparison.OrdinalIgnoreCase)
+                            || prop.Name.Text.Equals("VFX Spawn", StringComparison.OrdinalIgnoreCase)
+                            || prop.Name.Text.Equals("VFX Destroy", StringComparison.OrdinalIgnoreCase))
+                            pLoc = [defaultRelLoc.X, defaultRelLoc.Y, defaultRelLoc.Z];
+                        AddParticle(refPkg, "", pLoc, [0, 0, 0, 1], [1, 1, 1], 0f);
+                    }
+                }
+                if (prop.Tag?.GenericValue is UScriptArray arr) {
+                    foreach (var item in arr.Properties) {
+                        if (Effects.Inside(item.GenericValue) is FStructFallback fs) {
+                            ReadParticleInfoStruct(fs, "", 0f, [0, 0, 0]);
+                            foreach (var sp in fs.Properties) {
+                                if (Stats.Package(sp.Tag?.GenericValue) is {} subPkg) {
+                                    var sb = Brief(subPkg);
+                                    if (sb.StartsWith("Play_", StringComparison.OrdinalIgnoreCase) && sb.Contains("Finisher", StringComparison.OrdinalIgnoreCase))
+                                        AddSound(sb);
+                                    else if (IsParticlePackage(subPkg))
+                                        AddParticle(subPkg, "", [0, 0, 0], [0, 0, 0, 1], [1, 1, 1], 0f);
                                 }
-                            } else if (Stats.Package(item.GenericValue) is {} subPkg2) {
-                                var sb2 = Brief(subPkg2);
-                                if (subPkg2.Contains("/VFX/", StringComparison.OrdinalIgnoreCase))
-                                    AddParticle(subPkg2, pos, rot, scale, lag);
-                                if (sb2.StartsWith("Play_", StringComparison.OrdinalIgnoreCase)
-                                    && sb2.Contains("Finisher", StringComparison.OrdinalIgnoreCase))
-                                    AddSound(sb2);
                             }
+                        } else if (Stats.Package(item.GenericValue) is {} subPkg2) {
+                            var sb2 = Brief(subPkg2);
+                            if (sb2.StartsWith("Play_", StringComparison.OrdinalIgnoreCase) && sb2.Contains("Finisher", StringComparison.OrdinalIgnoreCase))
+                                AddSound(sb2);
+                            else if (IsParticlePackage(subPkg2))
+                                AddParticle(subPkg2, "", [0, 0, 0], [0, 0, 0, 1], [1, 1, 1], 0f);
                         }
                     }
                 }
@@ -378,17 +615,26 @@ sealed partial class Weapon {
                 foreach (var imp in io.ImportedPackages.Value) {
                     if (imp == null) continue;
                     var b = Brief(imp.Name);
-                    if (imp.Name.Contains("/VFX/", StringComparison.OrdinalIgnoreCase)
-                        && !b.EndsWith("_MI", StringComparison.OrdinalIgnoreCase)
-                        && !b.EndsWith("_MAT", StringComparison.OrdinalIgnoreCase)
-                        && !b.EndsWith("_TEX", StringComparison.OrdinalIgnoreCase)) {
-                        AddParticle(imp.Name, [0, 0, 0], [0, 0, 0, 1], [1, 1, 1], 0);
-                    }
                     if (b.StartsWith("Play_", StringComparison.OrdinalIgnoreCase) && b.Contains("Finisher", StringComparison.OrdinalIgnoreCase))
                         AddSound(b);
+                    else if (!psPackages.Contains(imp.Name)
+                        && !b.EndsWith("_MI", StringComparison.OrdinalIgnoreCase)
+                        && !b.EndsWith("_MAT", StringComparison.OrdinalIgnoreCase)
+                        && !b.EndsWith("_TEX", StringComparison.OrdinalIgnoreCase)
+                        && (imp.Name.Contains("/VFX/", StringComparison.OrdinalIgnoreCase)
+                            || b.Contains("_VFX", StringComparison.OrdinalIgnoreCase)
+                            || b.EndsWith("_PS", StringComparison.OrdinalIgnoreCase)
+                            || b.StartsWith("VFX_", StringComparison.OrdinalIgnoreCase)
+                            || b.StartsWith("P_", StringComparison.OrdinalIgnoreCase))
+                        && IsParticlePackage(imp.Name)) {
+                        AddParticle(imp.Name, "", [0, 0, 0], [0, 0, 0, 1], [1, 1, 1], 0f);
+                    }
                 }
             }
         }
+
+        // Collect timed AnimNotify VFX from victim montage/sequence & every skeletal prop's montage/sequence!
+        CollectAnimNotifies(victimAnimPkg, "victim", 0f);
 
         if (sounds.Count == 0) {
             var segs = fxc.Split('/', StringSplitOptions.RemoveEmptyEntries);
@@ -418,15 +664,17 @@ sealed partial class Weapon {
             }
         }
 
-        // Serialize animated skeletal props and static props safely (skip any single prop that fails)
+        // Serialize animated skeletal props (with OverrideMaterials + prop AnimNotifies) and static props (with rigid DXBC Paints!)
         var propBlobs = new List<byte[]>();
-        foreach (var (meshPkg, animPkg, local, delay) in skelProps) {
+        foreach (var (meshPkg, animPkg, overrides, local, delay) in skelProps) {
             try {
                 var m = wObj.Open(meshPkg);
                 var seq = animPkg != null ? wObj.ResolveSequence(animPkg) : null;
+                var propIdx = propBlobs.Count;
+                if (animPkg != null) CollectAnimNotifies(animPkg, $"prop{propIdx}", delay);
                 using var ms = new MemoryStream();
                 using var pw = new BinaryWriter(ms);
-                wObj.Write(pw, m, null, Used(m));
+                wObj.Write(pw, m, overrides.Length > 0 ? overrides : null, Used(m));
                 Write(pw, local);
                 pw.Write(delay);
                 if (seq != null) {
@@ -444,8 +692,8 @@ sealed partial class Weapon {
             try {
                 using var ms = new MemoryStream();
                 using var pw = new BinaryWriter(ms);
-                wObj.WriteMagazine(pw, meshPkg, overrides, 0);
-                // WriteMagazine prepends an int 1; strip the leading 4 bytes so prop format always begins directly with Model
+                // from=10 sets rigid:true so static meshes & sky domes compile real FLocalVertexFactory DXBC Paints!
+                wObj.WriteMagazine(pw, meshPkg, overrides, 10);
                 var raw = ms.ToArray();
                 if (raw.Length <= 4) continue;
                 using var ms2 = new MemoryStream();
@@ -490,7 +738,7 @@ sealed partial class Weapon {
             f.Write(body.ToArray());
         }
         File.Move(tmp, output, true);
-        Log.Step("Finisher ready", $"{Brief(fxc)}: victimAnim={(victimSeq != null ? Brief(victimAnimPkg!) : "none")} hideAt={hideCorpseTime:F2}s props={propBlobs.Count} ps={addedPs.Count} sounds={sounds.Count} ({new FileInfo(output).Length / 1024} KB)");
+        Log.Step("Finisher ready", $"{Brief(fxc)}: victimAnim={(victimSeq != null ? Brief(victimAnimPkg!) : "none")} hideAt={hideCorpseTime:F2}s props={propBlobs.Count} ps={psPackages.Count} places={addedPs.Count} sounds={sounds.Count} ({new FileInfo(output).Length / 1024} KB)");
         return 0;
     }
 }

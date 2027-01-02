@@ -133,9 +133,10 @@ sealed class Effects(DefaultFileProvider game, int variant = 0) {
     }
     // Effect the skin's logic spawns by itself. spin: quaternion (4) or angles (3).
     public int Newer(string action, string file, string point, double[] pos, double[] spin, double[] scale, int group, float lag,
-        int zoom = -1, Dictionary<string, (float T, float V)[]>? enters = null) {
+        int zoom = -1, Dictionary<string, (float T, float V)[]>? enters = null,
+        object? color = null, object? swaps = null, bool ofList = false) {
         static float[] F(double[] v) => [.. v.Select(x => (float)x)];
-        var s = System(file, enters: enters);
+        var s = System(file, color, swaps, enters, ofList);
         Places.Add(new(action, s, point, F(pos), spin.Length == 4 ? F(spin)
             : Quat(new FRotator((float)spin[0], (float)spin[1], (float)spin[2])), F(scale), zoom, 0, 360, 0, 0, false, 0, group,
             lag));
@@ -539,9 +540,9 @@ sealed class Effects(DefaultFileProvider game, int variant = 0) {
             if (ps == null) Log.Step("Notice", "effect not read: " + s);
             order = -1;
             foreach (var at in ps?.GetOrDefault<FPackageIndex[]>("Emitters", []).Select(x => x?.Load()).OfType<UObject>() ?? []) {
-                order++;  // The game chooses emitters by level of detail. "Detail Quality" on Low is level 0.
+                order++;  // Use VALORANT High Detail Quality (bit 2 = 4) so all max-settings weapon & finisher VFX emitters are included.
                 if (at.Properties.FirstOrDefault(p => p.Name.Text == "DetailModeBitmask")?.Tag?.GenericValue is {} level
-                    && (Convert.ToInt32(level) & 1) == 0) {
+                    && (Convert.ToInt32(level) & 4) == 0) {
                     types["from another level of detail"] = types.GetValueOrDefault("from another level of detail") + 1;
                     continue;
                 }

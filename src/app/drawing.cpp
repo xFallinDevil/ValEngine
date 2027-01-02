@@ -37,7 +37,7 @@ void App::renderWorld(bool advance) {
         botRenderer.draw(renderer, bots, drawAlpha, view, light, level.world(), sun, level.hasSun(), level.air, reflection, advance ? dt : 0.f);
     const Vec3 air = level.air.at(view.eye - Vec3{0, 0, AirLight::kBelowEyes});
     impacts.draw(renderer, view, light, air, sunVisible, sun, reflection, advance ? dt : 0.f);
-    finisher.draw(renderer, view, light, air, sunVisible, sun, reflection, advance ? dt : 0.f);
+    finisher.draw(renderer, view, light, air, sunVisible, sun, reflection, advance ? dt : 0.f, &bots.skeleton, &bots.pose());
     const SpikeView::Frame spikeFrame{view, light, air, sunVisible, sun, reflection, advance ? dt : 0.f};
     const SpikeView::Frame inHands{camera, light, air, sunVisible, sun, reflection, advance ? dt : 0.f, settings.leftHanded > 0};
     spikeView.draw(renderer, spikeFrame);

@@ -158,6 +158,7 @@ public:
     std::function<BulletPath(const World&, const Vec3& from, const Vec3& dir, float range, BotGun)> crosses;
     BotPilot* pilot = nullptr;
     BotSkeleton skeleton;
+    const BotPose& pose() const { return pose_; }
     size_t points() const { return points_.size(); }
 private:
     void hurt(Bot& target, Hit& a, const Vec3& dir);
