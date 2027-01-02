@@ -177,10 +177,17 @@ void App::hudTop() {
         top.clock = std::ceil(s.left);
     } else if (program.net.active() && program.net.roomMode() == net::RoomMode::TeamDuel) {
         const auto& rc = program.net.roomConfig();
-        const bool isAtt = program.net.localTeam() == 1;
+        const uint8_t myTeam = program.net.localTeam();
+        const bool isAtt = myTeam == 1;
         top.mine.score = isAtt ? rc.scoreA : rc.scoreB;
         top.theirs.score = isAtt ? rc.scoreB : rc.scoreA;
         top.role = isAtt ? GameHud::Role::Attacker : GameHud::Role::Defender;
+        for (const auto& rp : program.net.remotePlayers()) {
+            if (!rp.hasState || !(rp.state.flags & net::kFlagAlive)) continue;
+            const std::string& ag = rp.agent.empty() ? std::string("Wushu") : rp.agent;
+            if (rp.state.team == myTeam) top.mine.alive.push_back(ag);
+            else top.theirs.alive.push_back(ag);
+        }
     } else {
         top.mine.score = drill ? drill->number() : scoreboard.kills;
         if (drill && drill->wait() > 0) top.clock = std::ceil(drill->wait());
@@ -221,9 +228,13 @@ void App::hudBoard() {
             {"HS %", 0, {percent(s.head, s.hits)}}};
         for (const auto& [name, value] : drill->columns()) board.columns.push_back({name, 0, {value}});
     } else {
-        // nobody plays from afar: the ping never changes
+        int pingMs = 0;
+        if (program.net.active()) {
+            for (const auto& rp : program.net.remotePlayers())
+                if (rp.pingMs > 0) { pingMs = rp.pingMs; break; }
+        }
         board.columns = {{"ULTIMATE", 144, {abilities ? text(abilities->ultimate.now) + " / " + text(abilities->ultimate.most) : "0 / 7"}}, {"KDA", 144, {text(s.kills), text(deaths), "0"}},
-            {"LOADOUT", 180, {}, loadout[0].empty() ? loadout[1] : loadout[0]}, {"PING", 66, {"0"}}};
+            {"LOADOUT", 180, {}, loadout[0].empty() ? loadout[1] : loadout[0]}, {"PING", 66, {text(pingMs)}}};
     }
     for (GameHud::Column& c : board.columns)
         if (c.width == 0) c.width = GameHud::Board::kColumns / float(board.columns.size());

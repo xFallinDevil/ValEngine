@@ -1,5 +1,5 @@
 // Private room gameplay integration: chat commands, room modes, smart spawns,
-// remote player syncing, and PvP shot/hit syncing.
+// interpolated & animated remote players, PvP gun/knife syncing, and finisher hooks.
 #include "app/app.h"
 #include "net/chat_command.h"
 #include "net/room_code.h"
@@ -17,6 +17,11 @@ namespace {
     float distSq(const Vec3& a, const Vec3& b) {
         const Vec3 d = a - b;
         return dot(d, d);
+    }
+
+    float wrapDelta(float from, float to) {
+        float d = std::remainder(to - from, 6.28318531f);
+        return d;
     }
 
     // Splits a map's spawnPoints into two opposite-side clusters (Team 1 vs Team 2).
@@ -39,12 +44,28 @@ namespace {
     }
 }
 
+GameHud::Fighter App::netFighter(int botIndex, int agent) const {
+    if (botIndex >= 0 && size_t(botIndex) < netRemoteIds.size()) {
+        const uint8_t rid = netRemoteIds[size_t(botIndex)];
+        for (const auto& rp : program.net.remotePlayers()) {
+            if (rp.id == rid) {
+                const std::string ag = rp.agent.empty() ? std::string("Wushu") : rp.agent;
+                return {rp.name.empty() ? "Player" : rp.name, ag, false};
+            }
+        }
+    }
+    return fighter(agent);
+}
+
 void App::netRespawn() {
+    finisher.stop(sound);
     dropDefuse(false);
-    life = kFullLife;
+    life = program.net.shouldSpawnDead() ? 0.f : kFullLife;
+    alive = life > 0;
     bots.rise();
     refillAbilities();
     if (weapon.ready()) weapon.reset();
+    netPeers.clear();
 
     SpawnPoint chosen{level.start.pos, level.startYaw};
     const auto& spawns = level.map.spawnPoints;
@@ -56,7 +77,6 @@ void App::netRespawn() {
         chosen = mine[size_t(program.net.localId()) % mine.size()];
         resetParts();
     } else if (rm == net::RoomMode::Deathmatch) {
-        // Gather candidate spawn points across the map (all spawnPoints + sampled walkable ways).
         std::vector<SpawnPoint> candidates = spawns;
         if (ways.valid() && ways.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             const auto w = ways.get();
@@ -67,7 +87,6 @@ void App::netRespawn() {
             }
         }
         if (!candidates.empty()) {
-            // Score each candidate by minimum distance to any living remote player; pick randomly from top 3 farthest.
             std::vector<std::pair<float, SpawnPoint>> scored;
             scored.reserve(candidates.size());
             for (const auto& sp : candidates) {
@@ -104,6 +123,7 @@ void App::hostPrivateRoom(uint16_t port) {
     const std::string code = program.net.shareCode();
     if (!code.empty() && ImGui::GetCurrentContext()) ImGui::SetClipboardText(code.c_str());
     netRemoteIds.clear();
+    netPeers.clear();
     bots.list.clear();
     if (level.isMenu) go(toWide(targetMap));
     else netRespawn();
@@ -116,6 +136,7 @@ void App::joinPrivateRoom(const std::string& target) {
         return;
     }
     netRemoteIds.clear();
+    netPeers.clear();
     bots.list.clear();
 }
 
@@ -125,7 +146,9 @@ void App::leavePrivateRoom() {
         return;
     }
     program.net.leave("left");
+    finisher.stop(sound);
     netRemoteIds.clear();
+    netPeers.clear();
     bots.list.clear();
     chat.say(ChatLog::Channel::Room, "Left the private room.", time);
 }
@@ -147,7 +170,7 @@ void App::runChatCommand(const std::string& input) {
             return;
         case net::ChatCmdKind::Join:
             if (cmd.arg.empty()) {
-                chat.say(ChatLog::Channel::Error, "Usage: /join <VAL-XXXX-XXXX-XXXX | ip[:port]>", time);
+                chat.say(ChatLog::Channel::Error, "Usage: /join <VAL-XXXX-XXXX-XXXX | VAL-XXXXXX | ip[:port]>", time);
                 return;
             }
             joinPrivateRoom(cmd.arg);
@@ -233,6 +256,9 @@ void App::pollNet() {
         if (!cur.empty() && cur != program.net.currentMap()) program.net.setMap(cur);
     }
 
+    // Advance death camera body in private rooms (bots.step() is disabled in net mode)
+    if (!level.isMenu && bots.fallen) bots.stepFallen(level.world(), player, dt);
+
     net::PlayerStatePkt local{};
     local.px = player.pos.x; local.py = player.pos.y; local.pz = player.pos.z;
     local.vx = player.vel.x; local.vy = player.vel.y; local.vz = player.vel.z;
@@ -250,6 +276,13 @@ void App::pollNet() {
     local.agent = agentInUse;
 
     program.net.poll(time, local);
+
+    const auto remotesSnapshot = program.net.remotePlayers();
+    const auto findRemote = [&](uint8_t id) -> const net::RemotePlayer* {
+        for (const auto& rp : remotesSnapshot)
+            if (rp.id == id) return &rp;
+        return nullptr;
+    };
 
     for (const auto& ev : program.net.takeEvents()) {
         switch (ev.kind) {
@@ -271,38 +304,66 @@ void App::pollNet() {
             case net::RoomEvent::Kind::RoundReset:
                 if (!level.isMenu) netRespawn();
                 break;
+            case net::RoomEvent::Kind::Finisher: {
+                const auto& f = ev.finisher;
+                if (!level.isMenu && finisher.isReady()) {
+                    if (!f.finisherId.empty() && f.finisherId != finisher.loadedKey()) {
+                        const std::filesystem::path file = dataFolder / L"finishers"
+                            / (std::wstring(f.finisherId.begin(), f.finisherId.end()) + L".fin");
+                        if (isCurrent(file, FinisherPlayer::kVersion))
+                            finisher.load(renderer.dev(), file.wstring(), f.finisherId);
+                    }
+                    if (finisher.hasFinisher())
+                        finisher.play({f.px, f.py, f.pz}, f.yaw, level.world(), sound);
+                }
+                break;
+            }
             case net::RoomEvent::Kind::Shot: {
                 const net::ShotEventPkt& s = ev.shot;
                 const Vec3 from{s.fx, s.fy, s.fz};
                 const Vec3 dir{s.dx, s.dy, s.dz};
-                // Trigger muzzle flash on the shooter's remote Bot
+                // Trigger muzzle flash / hit reaction on remote shooter & victim
                 for (size_t i = 0; i < netRemoteIds.size() && i < bots.list.size(); i++) {
-                    if (netRemoteIds[i] == s.shooterId) {
-                        bots.list[i].tFlash = 0;
-                        break;
-                    }
+                    if (netRemoteIds[i] == s.shooterId && !s.isKnife) bots.list[i].tFlash = 0;
+                    if (s.targetId && netRemoteIds[i] == s.targetId && s.damage > 0)
+                        bots.markRemoteHit(bots.list[i], int(s.region), dir, false);
                 }
-                // Play distant gunshot sound
-                if (hasSound && botRenderer.isReady() && s.gun < kBotGuns) {
-                    const Vec3 ear = camera.eye;
-                    const float dist = std::max(1.f, std::sqrt(dot(from - ear, from - ear)));
-                    sound.playDistant(botRenderer.shot[size_t(s.gun)], botRenderer.curves[int(s.gun)], dist, sideOf(from, ear),
-                        surfaceSounds.shotMuffle(detourTo(from, ear)));
+                const BotGun bg = BotGun(std::min<int>(s.gun, kBotGuns - 1));
+                const std::string weaponLabel = s.isKnife ? std::string(kKnife) : std::string(gunName(bg));
+                // Play distant gunshot sound & spawn wall impact marks for gun shots
+                if (!s.isKnife && !level.isMenu) {
+                    if (hasSound && botRenderer.isReady()) {
+                        const Vec3 ear = camera.eye;
+                        const float dist = std::max(1.f, std::sqrt(dot(from - ear, from - ear)));
+                        sound.playDistant(botRenderer.shot[size_t(bg)], botRenderer.curves[int(bg)], dist, sideOf(from, ear),
+                            surfaceSounds.shotMuffle(detourTo(from, ear)));
+                    }
+                    if (bots.crosses) {
+                        const float range = s.hitDist > 1.f ? s.hitDist + 50.f : 12000.f;
+                        for (const Touch& touch : bots.crosses(level.world(), from, dir, range, bg).touches) {
+                            if (s.targetId && s.hitDist > 1.f && touch.dist >= s.hitDist) break;
+                            impacts.wall(from, dir, touch, gunName(bg), "", nullptr);
+                            break;
+                        }
+                    }
                 }
                 // Apply damage if we were hit (no friendly fire in Team Duel)
                 if (s.targetId == program.net.localId() && alive && s.damage > 0) {
                     bool friendly = false;
-                    if (program.net.roomMode() == net::RoomMode::TeamDuel) {
-                        for (const auto& rp : program.net.remotePlayers())
-                            if (rp.id == s.shooterId && rp.state.team == program.net.localTeam()) friendly = true;
-                    }
+                    const net::RemotePlayer* shooter = findRemote(s.shooterId);
+                    if (program.net.roomMode() == net::RoomMode::TeamDuel && shooter && shooter->state.team == program.net.localTeam())
+                        friendly = true;
                     if (!friendly) {
                         life -= s.damage;
+                        player.tag(s.wall ? Tag::ThroughWall : Tag::Bullet);
                         gameHud.hurt(from, time);
                         if (life <= 0) {
-                            die(s.region, dir);
-                            chat.say(ChatLog::Channel::Match, "Eliminated by " + ev.sender
-                                + " (" + gunName(BotGun(std::min<int>(s.gun, kBotGuns - 1))) + ")", time);
+                            die(int(s.region), dir);
+                            const std::string killerName = ev.sender.empty() ? "Player" : ev.sender;
+                            const std::string killerAgent = shooter && !shooter->agent.empty() ? shooter->agent : "Wushu";
+                            gameHud.killed({{killerName, killerAgent, false}, {program.net.localName(), agentInUse, true},
+                                weaponLabel, s.region == Head, s.wall != 0}, time);
+                            chat.say(ChatLog::Channel::Match, "Eliminated by " + killerName + " (" + weaponLabel + ")", time);
                         }
                     }
                 }
@@ -313,8 +374,8 @@ void App::pollNet() {
 
     if (!program.net.active() || level.isMenu || !botRenderer.isReady()) return;
 
-    // Sync remote players into bots.list so BotRenderer draws them with full agent models, weapons & hitboxes.
     const auto remotes = program.net.remotePlayers();
+    const bool isTeamDuel = program.net.roomMode() == net::RoomMode::TeamDuel;
     std::vector<Bot> nextBots;
     std::vector<uint8_t> nextIds;
     nextBots.reserve(remotes.size());
@@ -322,30 +383,77 @@ void App::pollNet() {
 
     for (const auto& rp : remotes) {
         if (!rp.hasState) continue;
+        if (!rp.agent.empty()) botRenderer.agents.prioritize(rp.agent);
+
         Bot b;
+        bool hadBot = false;
         for (size_t i = 0; i < netRemoteIds.size() && i < bots.list.size(); i++) {
             if (netRemoteIds[i] == rp.id) {
                 b = bots.list[i];
+                hadBot = true;
                 break;
             }
         }
-        b.ant = b.exists ? b.j : Player{};
-        b.j.pos = {rp.state.px, rp.state.py, rp.state.pz};
-        b.j.vel = {rp.state.vx, rp.state.vy, rp.state.vz};
+
+        NetPeerTrack& tr = netPeers[rp.id];
+        const Vec3 netPos{rp.state.px, rp.state.py, rp.state.pz};
+        const Vec3 netVel{rp.state.vx, rp.state.vy, rp.state.vz};
+        const bool isNewState = !tr.initialized || rp.stateRecvAt > tr.lastStateAt;
+        if (isNewState) {
+            tr.targetPos = netPos;
+            tr.targetVel = netVel;
+            tr.targetYaw = rp.state.yaw;
+            tr.targetPitch = rp.state.pitch;
+            tr.lastStateAt = rp.stateRecvAt;
+            tr.initialized = true;
+        }
+
+        const bool netAlive = (rp.state.flags & net::kFlagAlive) != 0;
+        if (!netAlive) tr.pendingDeathUntil = 0;
+        const bool predictedDead = tr.pendingDeathUntil > time;
+        const bool effectiveAlive = netAlive && !predictedDead;
+
+        b.ant = hadBot ? b.j : Player{};
+        if (!hadBot || distSq(b.j.pos, tr.targetPos) > 400.f * 400.f) {
+            // Teleport / respawn / first frame: snap immediately
+            b.j.pos = tr.targetPos;
+            b.ant.pos = tr.targetPos;
+            b.yaw = tr.targetYaw;
+            b.motion.look = b.motion.feet = tr.targetYaw;
+            b.before = b.motion;
+        } else {
+            // Smooth interpolation + bounded velocity dead-reckoning for 200+ FPS glide
+            const float age = float(std::clamp(time - tr.lastStateAt, 0.0, 0.12));
+            const Vec3 predicted = tr.targetPos + tr.targetVel * age;
+            const float smooth = 1.f - std::exp(-dt * 20.f);
+            b.j.pos = b.j.pos + (predicted - b.j.pos) * smooth;
+            b.yaw = std::remainder(b.yaw + wrapDelta(b.yaw, tr.targetYaw) * smooth, 6.28318531f);
+        }
+        b.j.vel = tr.targetVel;
         b.j.height = rp.state.height > 10.f ? rp.state.height : settings.mov.height;
         b.j.onGround = (rp.state.flags & net::kFlagGround) != 0;
-        if (!b.exists) b.ant = b.j;
-        b.yaw = rp.state.yaw;
-        b.nods = rp.state.pitch;
+        if (!hadBot) b.ant = b.j;
+
+        const bool wasAlive = b.alive;
+        b.nods = tr.targetPitch;
         b.crouched = (rp.state.flags & net::kFlagCrouched) != 0;
         b.zoomed = (rp.state.flags & net::kFlagZoomed) != 0;
-        b.alive = (rp.state.flags & net::kFlagAlive) != 0;
-        b.life = float(rp.state.life);
+        b.alive = effectiveAlive;
+        if (!effectiveAlive && wasAlive) {
+            bots.markRemoteHit(b, Body, Vec3{1, 0, 0}, true);
+        }
+        b.life = effectiveAlive ? float(rp.state.life) : 0.f;
         b.gun = BotGun(std::min<int>(rp.state.gun, kBotGuns - 1));
+        b.friendly = isTeamDuel && rp.state.team != 0 && rp.state.team == program.net.localTeam();
         b.exists = true;
         b.tFlash = std::min(9.f, b.tFlash + dt);
-        b.tDeath = b.alive ? 0.f : (b.tDeath + dt);
-        if (b.agent < 0 && !bots.agents.empty()) {
+
+        // Match the peer's chosen agent when loaded, otherwise fall back cleanly to an available loaded slot
+        const int matched = botRenderer.agents.findLoaded(rp.agent);
+        if (matched >= 0 && size_t(matched) < bots.agents.size() && bots.agents[size_t(matched)] >= 0) {
+            b.agent = matched;
+            b.body = bots.agents[size_t(matched)];
+        } else if (b.agent < 0 && !bots.agents.empty()) {
             for (size_t a = 0; a < bots.agents.size(); a++) {
                 const size_t idx = (size_t(rp.id) + a) % bots.agents.size();
                 if (bots.agents[idx] >= 0) {
@@ -355,6 +463,10 @@ void App::pollNet() {
                 }
             }
         }
+
+        // Drive full authentic VALORANT third-person locomotion, aim, recoil & ragdoll poses
+        bots.stepRemote(b, level.world(), dt);
+
         nextBots.push_back(b);
         nextIds.push_back(rp.id);
     }
@@ -367,6 +479,7 @@ void App::netPlayerShot(const std::vector<Bullet>& bullets, const std::vector<Hi
     if (hits.empty() && !bullets.empty()) {
         net::ShotEventPkt s{};
         s.gun = uint8_t(gunInHand());
+        s.hitDist = bullets[0].didHit ? bullets[0].hitAt : bullets[0].path.until;
         s.fx = bullets[0].from.x; s.fy = bullets[0].from.y; s.fz = bullets[0].from.z;
         s.dx = bullets[0].dir.x;  s.dy = bullets[0].dir.y;  s.dz = bullets[0].dir.z;
         program.net.sendShot(s);
@@ -377,12 +490,14 @@ void App::netPlayerShot(const std::vector<Bullet>& bullets, const std::vector<Hi
         const Hit& h = hits[i];
         net::ShotEventPkt s{};
         s.gun = uint8_t(gunInHand());
+        s.hitDist = h.dist;
         if (h.who >= 0 && size_t(h.who) < netRemoteIds.size()) {
             s.targetId = netRemoteIds[size_t(h.who)];
             if (program.net.roomMode() == net::RoomMode::TeamDuel) {
                 for (const auto& rp : remotes)
                     if (rp.id == s.targetId && rp.state.team == program.net.localTeam()) s.targetId = 0;
             }
+            if (s.targetId && h.killed) netPeers[s.targetId].pendingDeathUntil = time + 0.35;
         }
         s.region = uint8_t(h.region);
         s.damage = s.targetId ? h.damage : 0.f;
@@ -393,6 +508,27 @@ void App::netPlayerShot(const std::vector<Bullet>& bullets, const std::vector<Hi
         }
         program.net.sendShot(s);
     }
+}
+
+void App::netPlayerKnife(const Hit& h, const Vec3& where, const Vec3& dir) {
+    if (!program.net.active() || !h.found) return;
+    net::ShotEventPkt s{};
+    s.gun = uint8_t(gunInHand());
+    s.isKnife = 1;
+    s.region = uint8_t(h.region);
+    s.hitDist = h.dist;
+    s.fx = where.x; s.fy = where.y; s.fz = where.z;
+    s.dx = dir.x;   s.dy = dir.y;   s.dz = dir.z;
+    if (h.who >= 0 && size_t(h.who) < netRemoteIds.size()) {
+        s.targetId = netRemoteIds[size_t(h.who)];
+        if (program.net.roomMode() == net::RoomMode::TeamDuel) {
+            for (const auto& rp : remotes)
+                if (rp.id == s.targetId && rp.state.team == program.net.localTeam()) s.targetId = 0;
+        }
+        if (s.targetId && h.killed) netPeers[s.targetId].pendingDeathUntil = time + 0.35;
+    }
+    s.damage = s.targetId ? h.damage : 0.f;
+    if (s.targetId) program.net.sendShot(s);
 }
 
 void App::privateRoomRows() {
@@ -416,13 +552,13 @@ void App::privateRoomRows() {
 
     if (m == net::Mode::Offline) {
         kit.note("Create a room hosted on your PC and share the room code with friends, or paste a friend's code to join. Chat commands: /host, /join <code>, /mode, /team, /leave.");
-        if (const int act = kit.actions("Host on this PC", "Opens a UDP room (port 27777) and tries UPnP automatically.", {"CREATE ROOM"}); act == 0) {
+        if (const int act = kit.actions("Host on this PC", "Opens a UDP room (port 27777), tries UPnP, and registers with VAL_RELAY if configured.", {"CREATE ROOM"}); act == 0) {
             hostPrivateRoom(net::kDefaultPort);
             if (!level.isMenu) ui.menuOpen = false;
         }
         kit.section("JOIN A FRIEND");
-        kit.text("Room Code or IP", roomCodeBuf, sizeof roomCodeBuf, "VAL-XXXX-XXXX-XXXX or ip:port");
-        if (const int act = kit.actions("Connect", "Paste a friend's VAL-... code or IP address.", {"JOIN ROOM", "PASTE & JOIN"}); act >= 0) {
+        kit.text("Room Code or IP", roomCodeBuf, sizeof roomCodeBuf, "VAL-XXXX-XXXX-XXXX, VAL-XXXXXX, or ip:port");
+        if (const int act = kit.actions("Connect", "Paste a friend's VAL-... room code or IP address.", {"JOIN ROOM", "PASTE & JOIN"}); act >= 0) {
             if (act == 1) {
                 if (const char* clip = ImGui::GetClipboardText(); clip && clip[0])
                     std::snprintf(roomCodeBuf, sizeof roomCodeBuf, "%s", clip);

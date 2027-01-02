@@ -22,6 +22,7 @@ static Refresher& refresherOf(Program& p, const std::filesystem::path& data) {
 App::App(Options o, Program& p)
     : options(std::move(o)), test(options.test), program(p), renderer(p.renderer), dataFolder(std::filesystem::path(options.map).parent_path()),
       reader(dataFolder), extractor(extractorOf(p, dataFolder)), extraction(p.extraction), extracting(p.extracting), refresher(refresherOf(p, dataFolder)), knifeReader(dataFolder, L"knife.log"),
+      finisherReader(dataFolder, L"finisher.log"),
       impactsFile(dataFolder / L"Impacts.fx"), impactsReader(dataFolder, L"impacts.log"), spikeFile(dataFolder / L"Spike.spike"), spikeReader(dataFolder, L"spike.log"),
       abilitiesReader(dataFolder, L"abilities.log"),
       surfacesFolder(dataFolder / L"surfaces"), surfacesReader(dataFolder, L"surfaces.log"),
@@ -72,10 +73,11 @@ int App::run(HINSTANCE instance) {
     kit.say = [this](MenuKit::Cue cue) { say(cue); };
     pictures.init(renderer.dev(), dataFolder / L"icons");
     if (rhythm || level.isMenu) ui.menuOpen = true;  // to pick a song, or where to go
-    backToStart();
+    if (program.net.active() && !level.isMenu) netRespawn();
+    else backToStart();
     if (!level.isMenu) startBots();
     if (test.on) testSettings();
-    restartBots();
+    if (!program.net.active()) restartBots();
     if (test.on && !test.drill.empty()) {
         const auto file = drillsFolder() / (test.drill + ".drill");
         placeCamera();

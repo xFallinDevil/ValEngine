@@ -2,6 +2,7 @@
 #include "app/app.h"
 #include "engine/core/data_versions.h"
 #include "engine/core/safe_file.h"
+#include <cctype>
 #include <cstring>
 #include <random>
 #include <utility>
@@ -132,6 +133,7 @@ void App::use(const std::string& n, const std::string& color, bool take) {
         return;
     }
     weapon.ask(renderer, n, weaponFile(n).wstring(), skinPath.wstring(), side);
+    requestFinisher(k);
     wantedWeapon = n;
     if (take) hand = slotOf(n);
     loadout[size_t(slotOf(n))] = n;
@@ -143,6 +145,7 @@ void App::use(const std::string& n, const std::string& color, bool take) {
 void App::startWeapons() {
     hasWeapons = !options.map.empty() && weapon.init(renderer, weaponError);
     if (!hasWeapons) return;
+    finisher.init(renderer, finisherError);
     if (!test.on) readSavedLoadout();
     else if (findWeapon(test.weapon))
         wantedWeapon = test.weapon;
@@ -408,7 +411,54 @@ void App::pollReaders() {
         if (r == 1) skins.erase(kKnife);
         if (r == 1 && isCurrent(weaponFile(kKnife))) requestKnife();
     }
+    pollFinisher();
     pollRefresher();
+}
+
+static std::string finisherSafeKey(const std::string& color) {
+    const size_t slash = color.rfind('/');
+    const std::string base = slash == std::string::npos ? color : color.substr(slash + 1);
+    std::string out;
+    out.reserve(base.size());
+    for (char c : base)
+        if (std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == '-') out.push_back(c);
+    return out;
+}
+
+void App::requestFinisher(const Skin* skin) {
+    if (!finisher.isReady()) return;
+    if (!skin || skin->color.empty() || skin->level.empty()) {
+        finisherKey.clear();
+        finisher.clearLoaded();
+        return;
+    }
+    const std::string key = finisherSafeKey(skin->color);
+    if (key.empty() || key == finisherKey) return;
+    finisherKey = key;
+    const std::filesystem::path dir = dataFolder / L"finishers";
+    const std::filesystem::path file = dir / (std::wstring(key.begin(), key.end()) + L".fin");
+    if (isCurrent(file, FinisherPlayer::kVersion)) {
+        finisher.load(renderer.dev(), file.wstring(), key);
+        return;
+    }
+    if (!readingFinisher && !test.on) {
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        finisherLoading = key;
+        readingFinisher = finisherReader.init({"finisher", textOf(file), skin->color, skin->level});
+    }
+}
+
+void App::pollFinisher() {
+    if (static double checked = 0; readingFinisher && isTime(checked, time)) {
+        const int r = finisherReader.check();
+        if (r) readingFinisher = false;
+        if (r == 1 && !finisherLoading.empty()) {
+            const std::filesystem::path file = dataFolder / L"finishers" / (std::wstring(finisherLoading.begin(), finisherLoading.end()) + L".fin");
+            if (finisherLoading == finisherKey && isCurrent(file, FinisherPlayer::kVersion))
+                finisher.load(renderer.dev(), file.wstring(), finisherKey);
+        }
+    }
 }
 
 void App::pollRefresher() {

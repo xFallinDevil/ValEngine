@@ -32,6 +32,7 @@
 #include "game/ui/chat_log.h"
 #include "game/ui/countdown.h"
 #include "game/ui/kill_banner.h"
+#include "game/weapons/finisher.h"
 #include "game/weapons/impacts.h"
 #include "game/weapons/skins.h"
 #include "game/weapons/weapon.h"
@@ -100,6 +101,8 @@ private:
     void pollHands();
     const char* agentName() const;
     void connectImpacts();
+    void requestFinisher(const Skin* skin);
+    void pollFinisher();
     void connectSurfaces();
     void readStatsFile();
     std::vector<Skin>& skinsOf(const std::string& name);
@@ -140,6 +143,8 @@ private:
     void hitSound(Judgement judgement);
     void knifeSwing(const KnifeSwing& swing, int which);
     void feedKill(const Hit& hit, const std::string& weaponName, bool wall);
+    bool isLastKillOfRound(int botIndex) const;
+    void triggerFinisher(const Vec3& pos, float victimYaw, uint8_t victimNetId = 0);
 
     // simulation.cpp: keys, movement and weapon
     void readKeys();
@@ -234,6 +239,8 @@ private:
     void joinPrivateRoom(const std::string& target);
     void leavePrivateRoom();
     void netPlayerShot(const std::vector<Bullet>& bullets, const std::vector<Hit>& hits);
+    void netPlayerKnife(const Hit& hit, const Vec3& where, const Vec3& dir);
+    GameHud::Fighter netFighter(int botIndex, int agent) const;
     void netRespawn();
     void privateRoomRows();
 
@@ -442,6 +449,10 @@ private:
     float drawAlpha = 1;  // fraction of the step between the last two states
 
     Impacts impacts;
+    FinisherPlayer finisher;
+    std::string finisherError, finisherKey, finisherLoading;
+    GameReader finisherReader;
+    bool readingFinisher = false;
     bool impactsRead = false;
     std::string bulletLog;  // what each bullet of a test went through
     std::string impactsError;
@@ -514,6 +525,14 @@ private:
     char roomCodeBuf[64]{};
     char roomNameBuf[32]{};
     std::vector<uint8_t> netRemoteIds;
+    struct NetPeerTrack {
+        Vec3 targetPos{}, targetVel{};
+        float targetYaw = 0, targetPitch = 0;
+        double lastStateAt = 0;
+        double pendingDeathUntil = 0;
+        bool initialized = false;
+    };
+    std::map<uint8_t, NetPeerTrack> netPeers;
     struct ChatJob {
         int line = 0;  // of the chat; 0: nothing being read
         double since = 0;
