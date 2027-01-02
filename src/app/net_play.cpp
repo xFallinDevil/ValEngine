@@ -522,6 +522,7 @@ void App::netPlayerKnife(const Hit& h, const Vec3& where, const Vec3& dir) {
     if (h.who >= 0 && size_t(h.who) < netRemoteIds.size()) {
         s.targetId = netRemoteIds[size_t(h.who)];
         if (program.net.roomMode() == net::RoomMode::TeamDuel) {
+            const auto remotes = program.net.remotePlayers();
             for (const auto& rp : remotes)
                 if (rp.id == s.targetId && rp.state.team == program.net.localTeam()) s.targetId = 0;
         }
