@@ -11,6 +11,15 @@ void App::renderWorld(bool advance) {
     const Camera& view = viewCamera();
     const int quality = std::clamp(int(settings.graphicsQuality), 0, 3);
     if (level.hasMap) {
+        if (botsActive() && quality >= 2 && level.hasSun()) {
+            float vpDyn[16];
+            if (scene.beginDynamicShadow(renderer, view, vpDyn)) {
+                botRenderer.drawShadow(renderer, bots, drawAlpha, vpDyn);
+                scene.endDynamicShadow(renderer);
+            }
+        } else {
+            scene.clearDynamicShadow();
+        }
         scene.draw(renderer, view, light, quality);
         if (!level.glass.empty()) glass.draw(renderer, view, level.map.sun);
         if (level.sign) sign.draw(renderer, view, light.exposure, float(time));
@@ -43,8 +52,8 @@ void App::renderWorld(bool advance) {
     if (usesAbilities() && !bots.fallen) abilityView.drawOver(renderer, spikeFrame);
     renderShowcase(light.exposure);
     const bool raw = Scene::study() > 0 && Scene::study() < 10;
-    const bool allowBloom = settings.bloom > 0 && quality >= 1;
-    const float worldBloom = !allowBloom ? 0.f : quality == 1 ? 0.45f : quality == 2 ? 1.0f : 1.05f;
+    const bool allowBloom = settings.bloom > 0 && quality >= 2;
+    const float worldBloom = !allowBloom ? 0.f : quality == 2 ? 0.28f : 0.34f;
     const float bloom = rhythm ? (rhythm->showsVideo() ? 0.f : light.bloom) : worldBloom;
     const auto finish = raw ? Renderer::Finish::Raw
         : rhythm && !ui.menuOpen ? Renderer::Finish::Soft
@@ -52,9 +61,10 @@ void App::renderWorld(bool advance) {
         : Renderer::Finish::Game;
     Renderer::PostOptions post{};
     if (!raw && !rhythm) {
-        post.ssao = (quality >= 3 && settings.ssao > 0 && !level.isMenu) ? 0.62f : 0.f;
+        post.ssao = (quality >= 3 && settings.ssao > 0 && !level.isMenu) ? 0.78f : 0.f;
         post.fxaa = (quality >= 1 && settings.antiAliasing > 0) ? 1.f : 0.f;
-        post.sharpen = (quality >= 3 && settings.sharpen > 0 && !level.isMenu) ? 0.42f : 0.f;
+        post.sharpen = (quality >= 3 && settings.sharpen > 0 && !level.isMenu) ? 0.38f : 0.f;
+        post.brightPass = true;
     }
     renderer.close(light.exposure, finish, test.on && test.bloom >= 0 ? test.bloom : bloom, post);
     if (!editor && !level.isMenu && showsBanner()) banner.draw(renderer.ctx(), renderer.screenWidth(), renderer.screenHeight(), now());

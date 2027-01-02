@@ -67,16 +67,13 @@ float3 softTone(float3 x) {
 }
 
 float3 ultraTone(float3 x) {
-    x = max(x, 0);
-    float3 aces = saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
-    float3 val = tone(x);
-    float3 c = lerp(val, aces, 0.52);
+    float3 c = tone(max(x, 0));
     float luma = dot(c, float3(0.2126, 0.7152, 0.0722));
+    // Keep VALORANT's deep black toe 100% intact; gently enrich midtone clarity without washing shadows
+    float mid = smoothstep(0.05, 0.24, luma) * (1.0 - smoothstep(0.76, 0.98, luma));
     float sat = max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b));
-    float vib = 1.0 + 0.11 * (1.0 - saturate(sat * 1.4));
-    c = saturate(lerp(luma.xxx, c, vib));
-    c = saturate(c * c * (3.0 - 2.0 * c) * 0.12 + c * 0.88);
-    return c;
+    float vib = 1.0 + 0.09 * mid * (1.0 - saturate(sat * 1.4));
+    return saturate(lerp(luma.xxx, c, vib));
 }
 
 float3 untone(float3 y) {
@@ -148,32 +145,40 @@ float4 psSsao(float4 p : SV_Position) : SV_Target {
     float2 uv = p.xy * bmin.xy;
     float zc = tImg.SampleLevel(sFlash, uv, 0).r;
     float dc = linZ(zc);
-    if (zc <= 1e-5 || dc > 18000.0 || dc < 55.0) return float4(1, 1, 1, 1);
-    float fadeWeapon = smoothstep(55.0, 120.0, dc);
-    float fadeFar = 1.0 - smoothstep(3500.0, 9000.0, dc);
-    float radiusPx = clamp(52.0 * bmax.y / max(dc, 80.0), 3.0, 26.0);
+    if (zc <= 1e-5 || dc > 14000.0 || dc < 55.0) return float4(1, 1, 1, 1);
+    float fadeWeapon = smoothstep(55.0, 115.0, dc);
+    float fadeFar = 1.0 - smoothstep(2600.0, 7500.0, dc);
+    // Screen-space radius scaled cleanly by world distance for crisp corner & prop contact occlusion
+    float radiusPx = clamp(34.0 * bmax.y / max(dc, 90.0), 2.5, 22.0);
     float2 stepUv = radiusPx * bmin.xy * 0.5;
     float ang = 6.2831853 * frac(52.9829189 * frac(dot(p.xy, float2(0.06711056, 0.00583715))));
-    static const float2 dirs[8] = {
-        {1, 0}, {-1, 0}, {0, 1}, {0, -1},
-        {0.7071, 0.7071}, {-0.7071, 0.7071}, {0.7071, -0.7071}, {-0.7071, -0.7071}
+    static const float2 dirs[6] = {
+        {1.0, 0.0}, {0.5, 0.866025}, {-0.5, 0.866025},
+        {-1.0, 0.0}, {-0.5, -0.866025}, {0.5, -0.866025}
     };
     float ca = cos(ang), sa = sin(ang);
     float2x2 rot = float2x2(ca, -sa, sa, ca);
     float occ = 0;
-    float maxRange = clamp(dc * 0.14, 18.0, 95.0);
-    [unroll] for (int k = 0; k < 8; k++) {
-        float2 off = mul(rot, dirs[k]) * stepUv * ((k & 1) ? 1.0 : 0.55);
-        float d1 = linZ(tImg.SampleLevel(sFlash, uv + off, 0).r);
-        float d2 = linZ(tImg.SampleLevel(sFlash, uv - off, 0).r);
-        float diff1 = dc - d1, diff2 = dc - d2;
-        float w1 = smoothstep(maxRange, 4.0, abs(diff1)) * saturate((diff1 - 3.5) / 28.0);
-        float w2 = smoothstep(maxRange, 4.0, abs(diff2)) * saturate((diff2 - 3.5) / 28.0);
-        float flatCancel = saturate(1.0 - abs(diff1 + diff2) * 0.015);
-        occ += max(w1 + w2 - flatCancel * min(w1, w2) * 0.5, 0) * 0.5;
+    float maxRange = clamp(dc * 0.12, 16.0, 82.0);
+    float slopeTol = 2.0 + dc * 0.004;
+    [unroll] for (int r = 0; r < 2; r++) {
+        float ring = r == 0 ? 0.45 : 1.0;
+        [unroll] for (int k = 0; k < 6; k++) {
+            float2 off = mul(rot, dirs[k]) * stepUv * ring;
+            float d1 = linZ(tImg.SampleLevel(sFlash, uv + off, 0).r);
+            float d2 = linZ(tImg.SampleLevel(sFlash, uv - off, 0).r);
+            float diff1 = dc - d1, diff2 = dc - d2;
+            // On a flat tilted wall, diff1 + diff2 ~= 0; in a true concave corner, diff1 + diff2 > 0!
+            float concavity = (diff1 + diff2) - slopeTol;
+            if (concavity <= 0) continue;
+            float w1 = smoothstep(maxRange, 3.0, abs(diff1)) * saturate(diff1 / 22.0);
+            float w2 = smoothstep(maxRange, 3.0, abs(diff2)) * saturate(diff2 / 22.0);
+            float pairBoost = saturate(concavity / 18.0);
+            occ += (w1 + w2) * 0.5 * pairBoost;
+        }
     }
-    float ao = saturate(1.0 - (occ / 8.0) * 1.45 * sun.x * fadeWeapon * fadeFar);
-    return float4(ao, ao, ao, 1);
+    float ao = saturate(1.0 - (occ / 12.0) * 1.85 * sun.x * fadeWeapon * fadeFar);
+    return float4(max(ao, 0.48), max(ao, 0.48), max(ao, 0.48), 1);
 }
 
 float4 psSsaoBlur(float4 p : SV_Position) : SV_Target {
@@ -268,7 +273,15 @@ float4 psDownscale(float4 p : SV_Position) : SV_Target {
         if (light.x > 0) one = lerp(one, min(one, .3), tFlash.SampleLevel(sFlash, at, 0).r);
         c += one * .25;
     }
-    if (light.x > 0) {
+    if (light.x > 1.5) {
+        c = min(max(c * light.z, 0), 1000);
+        float br = max(c.r, max(c.g, c.b));
+        float thresh = 1.08, knee = 0.42;
+        float rq = clamp(br - (thresh - knee), 0.0, 2.0 * knee);
+        float soft = (rq * rq) / (4.0 * knee + 1e-4);
+        float contrib = max(soft, br - thresh) / max(br, 1e-4);
+        c *= contrib;
+    } else if (light.x > 0) {
         c = min(max(c * light.z, 0), 1000);
         c *= saturate((dot(c, float3(.3, .59, .11)) + .5) * .5);
     }

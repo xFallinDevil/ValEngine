@@ -562,8 +562,9 @@ void Bots::step(const World& m, const Player& player, const MovementSettings& mo
         if (!b.alive) {
             b.tDeath += dt;
             b.motion.death = b.tDeath * (b.dissolves ? kBlastDeath : 1);
-            if (b.exists && !b.lean) lie(b, m);
-            if (b.exists && b.tDeath > (b.dissolves ? kDissolved : rules.corpse)) b.exists = false;
+            if (b.exists && !b.finisherAnim && !b.lean) lie(b, m);
+            const float limit = b.finisherAnim ? b.finisherHideAt : (b.dissolves ? kDissolved : rules.corpse);
+            if (b.exists && b.tDeath > limit) b.exists = false;
             if (b.tDeath >= rules.respawn && !b.exists && std::fmod(b.tDeath, .1f) < dt) spawn(b, m, player);
             if (!b.alive) {
                 b.ant = b.j;
@@ -616,6 +617,11 @@ std::vector<Matrix> Bots::bones(const Bot& b, float k) const {
     const float c = std::cos(m.feet), s = std::sin(m.feet);
     const Vec3 pos = b.ant.pos + (b.j.pos - b.ant.pos) * k;
     Vec3 forward{c, s, 0}, side{-s, c, 0}, up{0, 0, 1};
+    if (!b.alive && b.finisherAnim && finisherClip && !finisherClip->frames[size_t(std::clamp(b.body, 0, 1))].empty()) {
+        const float cf = std::cos(b.yaw), sf = std::sin(b.yaw);
+        return pose_.place(pose_.single(*finisherClip, b.tDeath * finisherPlayRate, b.body),
+            Matrix{cf, sf, 0, 0, -sf, cf, 0, 0, 0, 0, 1, 0, pos.x, pos.y, pos.z, 1});
+    }
     if (!b.alive && b.lean && *b.lean != 0) {
         const float t = std::clamp(m.death / .5f, 0.f, 1.f), angle = *b.lean * t * t * (3 - 2 * t), ca = std::cos(angle), sa = std::sin(angle);
         const Vec3 u = b.falls;
@@ -664,9 +670,11 @@ void Bots::stepRemote(Bot& b, const World& m, float dt) {
     if (!b.alive) {
         b.tDeath += dt;
         b.motion.death = b.tDeath;
-        if (b.exists && !b.lean) lie(b, m);
+        if (b.exists && !b.finisherAnim && !b.lean) lie(b, m);
+        if (b.exists && b.finisherAnim && b.tDeath > b.finisherHideAt) b.exists = false;
         return;
     }
+    b.finisherAnim = false;
     b.lean.reset();
     b.tDeath = 0;
     b.motion.death = 0;
@@ -711,6 +719,7 @@ Hit Bots::aimAt(const Vec3& from, const Vec3& dir, float until, float k, size_t*
 
 void Bots::hurt(Bot& target, Hit& a, const Vec3& dir) {
     target.dissolves = false;
+    target.finisherAnim = false;
     a.agent = target.agent;
     a.who = int(&target - list.data());
     if (target.tFirst < 0) target.tFirst = time_;

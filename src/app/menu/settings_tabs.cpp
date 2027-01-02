@@ -172,8 +172,9 @@ void App::videoPage() {
             "Low matches stock VALORANT Low. High matches VALORANT Max (normals, reflections, full props, bloom). Ultra+ adds SSAO, soft Poisson shadows, stylized filmic grading, and RCAS sharpening."))
         settings.graphicsQuality = float(qual);
     kit.inside(true);
+    kit.enabled(qual >= 2);
+    kit.onOff("Bloom", settings.bloom, "Strict HDR bright-pass glow on emissives, lights, weapon skins, and finishers (High and Ultra+).");
     kit.enabled(qual >= 1);
-    kit.onOff("Bloom", settings.bloom, "HDR glow around bright lights, weapon skins, and finishers (Medium and above).");
     kit.onOff("Anti-Aliasing (FXAA)", settings.antiAliasing, "Smooths jagged geometry edges without blurring textures.");
     kit.enabled(qual >= 3);
     kit.onOff("Ambient Occlusion (SSAO)", settings.ssao, "Ultra+ contact shadows in corners, walls, and props.");

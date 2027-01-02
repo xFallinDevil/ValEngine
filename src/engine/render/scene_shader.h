@@ -3,9 +3,9 @@
 #pragma once
 
 static const char* kFx = R"(
-// light: sun, ambient, exposure, study(w); eye.w: Light::open; sun.w: quality(0..3); sunColor.w: hasReflectionCube
+// light: sun, ambient, exposure, study(w); eye.w: Light::open; sun.w: quality(0..3); sunColor.w: bit0=reflCube, bit1=dynShadow
 cbuffer Q : register(b0) {
-    row_major float4x4 vp, vpS;
+    row_major float4x4 vp, vpS, vpSDyn;
     float4 eye, sun, sunColor, light, indirect, nv0, nv1, nv2;
 };
 
@@ -35,6 +35,7 @@ Texture2D tNor2 : register(t6);
 Texture2D tMra2 : register(t7);
 Texture2D tTo : register(t10);
 TextureCube tRefl : register(t11);
+Texture2D tSDyn : register(t13);
 SamplerState s0 : register(s0);
 SamplerComparisonState s1 : register(s1);
 SamplerState s2 : register(s2);
@@ -104,6 +105,26 @@ float shadow(float3 w, float3 n, float2 sp, int qual) {
     [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++) r += tS.SampleCmpLevelZero(s1,
         uv + float2(x, y) / 8192., q.z - .0004);
     return r / 9;
+}
+
+float dynShadow(float3 w, float3 n, float2 sp, int qual) {
+    float4 q = mul(vpSDyn, float4(w + n * 4, 1));
+    float2 uv = q.xy * float2(.5, -.5) + .5;
+    if (any(uv != saturate(uv)) || q.z <= 0 || q.z >= 1) return 1;
+    if (qual >= 3) {
+        float ang = 6.2831853 * frac(52.9829189 * frac(dot(sp, float2(0.06711056, 0.00583715))));
+        float ca = cos(ang), sa = sin(ang);
+        float2x2 rot = float2x2(ca, -sa, sa, ca);
+        float rad = 2.6 / 2048.0;
+        float r = 0;
+        [unroll] for (int k = 0; k < 16; k++)
+            r += tSDyn.SampleCmpLevelZero(s1, uv + mul(rot, kPoisson16[k]) * rad, q.z - .0006);
+        return r * (1.0 / 16.0);
+    }
+    float r = 0;
+    [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++)
+        r += tSDyn.SampleCmpLevelZero(s1, uv + float2(x, y) / 2048.0, q.z - .0005);
+    return r / 9.0;
 }
 
 float3 fog(float3 c, float3 w) {
@@ -227,6 +248,16 @@ float4 ps(V i, bool front : SV_IsFrontFace) : SV_Target {
     }
     float shVis = 1;
     if (dark > 0 || qual >= 2) shVis = shadow(i.w, geoN, i.p.xy, qual);
+    int flags = int(sunColor.w + .5);
+    bool hasRefl = (flags & 1) != 0;
+    bool hasDynSh = (flags & 2) != 0;
+    float sunFacing = saturate(dot(geoN, sun.xyz) * 3.5);
+    float sunShare = e.light >= 0 ? smoothstep(0.16, 0.60, bakedY) * sunFacing : sunFacing;
+    if (hasDynSh && qual >= 2 && sunShare > 0.01) {
+        float dSh = dynShadow(i.w, geoN, i.p.xy, qual);
+        l *= lerp(1.0, 0.42, (1.0 - dSh) * sunShare);
+        shVis = min(shVis, dSh);
+    }
     if (dark > 0) {
         float3 sky = lerp(float3(.46, .42, .38), float3(.72, .84, 1), n.z * .5 + .5);
         if (e.light >= 0) sky *= float3(1.3, 1.45, 1.9);
@@ -234,12 +265,12 @@ float4 ps(V i, bool front : SV_IsFrontFace) : SV_Target {
     }
     float metal = saturate(xn.y);
     float rough = saturate(xn.z);
-    float matAo = saturate(xn.w);
+    float matAo = 1.0;
     if (qual >= 2) {
-        float3 mraA = uses.z > 0 ? tMra.Sample(s0, i.uv).rgb : float3(metal, rough, matAo);
+        float3 mraA = uses.z > 0 ? tMra.Sample(s0, i.uv).rgb : float3(metal, rough, 1.0);
         float rA = uses.z > 0 ? clamp(mraA.g * xa.x, xa.y, xa.z) : rough;
         float mA = uses.z > 0 ? mraA.r : metal;
-        float aA = uses.z > 0 ? mraA.b : matAo;
+        float aA = uses.z > 0 ? mraA.b : 1.0;
         if ((op.x & 2) && uses2.z > 0) {
             float3 mraB = tMra2.Sample(s0, uvB).rgb;
             float rB = clamp(mraB.g * xb.x, xb.y, xb.z);
@@ -247,30 +278,39 @@ float4 ps(V i, bool front : SV_IsFrontFace) : SV_Target {
             mA = lerp(mA, mraB.r, blendK);
             aA = lerp(aA, mraB.b, blendK);
         }
-        rough = clamp(rA, 0.08, 0.96);
+        rough = clamp(rA, 0.12, 0.96);
         metal = saturate(mA);
-        matAo = lerp(1.0, saturate(aA), qual >= 3 ? 0.85 : 0.65);
+        matAo = lerp(1.0, saturate(aA), qual >= 3 ? 0.72 : 0.55);
     }
     float3 c;
     if (op.x & 262144)
         c = color;
     else {
         if (xb.w > 0 && xb.w <= .99) l += saturate(xb.w - dot(l, float3(.3, .59, .11))) * xl.rgb;
+        // Subtle sunlit normal relief micro-contrast on Ultra+ without touching shadowed interiors
+        if (qual >= 3 && hasNor && sunShare > 0.02) {
+            float micro = clamp((dot(n, sun.xyz) - dot(geoN, sun.xyz)) * 0.45, -0.14, 0.18);
+            l *= 1.0 + micro * sunShare * shVis;
+        }
         c = color * (1 - metal) * l * matAo;
         if (qual >= 2) {
-            float3 F0 = lerp(float3(0.04, 0.04, 0.04), color, metal);
-            float specMult = clamp(xa.w, 0.25, 2.0) * (qual >= 3 ? 1.15 : 0.95);
-            float sunShare = e.light >= 0 ? smoothstep(0.18, 0.72, bakedY) : 1.0;
+            float3 F0 = lerp(float3(0.035, 0.035, 0.035), color, metal);
+            float specMult = clamp(xa.w, 0.25, 1.5) * (qual >= 3 ? 0.85 : 0.70);
             float3 Fdir;
             float spec = ggxSpec(n, v, sun.xyz, rough, F0, Fdir);
-            c += Fdir * spec * sunColor.rgb * shVis * sunShare * light.x * specMult * 0.85;
-            if (sunColor.w > 0.5) {
-                float3 reflDir = reflect(-v, n);
-                float3 env = tRefl.SampleLevel(s0, reflDir, rough * 6.5).rgb;
-                float NoV = saturate(dot(n, v));
-                float3 Fibl = fresnelSchlickRough(NoV, F0, rough);
-                float envWeight = saturate(dot(l, float3(.3, .59, .11)) * 0.9 + 0.12) * matAo;
-                c += env * Fibl * envWeight * specMult * (qual >= 3 ? 0.42 : 0.30);
+            c += Fdir * spec * sunColor.rgb * shVis * sunShare * light.x * specMult * 0.65;
+            if (hasRefl) {
+                float lightLuma = dot(l, float3(.3, .59, .11));
+                // Strictly zero sky IBL inside shaded overhangs/archways; scales cleanly with real illumination & metalness
+                float envMask = smoothstep(0.10, 0.62, lightLuma) * matAo * (1.0 - oc * 0.75);
+                if (envMask > 0.005) {
+                    float3 reflDir = reflect(-v, n);
+                    float3 env = min(tRefl.SampleLevel(s0, reflDir, rough * 6.5).rgb, float3(2.2, 2.2, 2.2));
+                    float NoV = saturate(dot(n, v));
+                    float3 Fibl = fresnelSchlickRough(NoV, F0, rough);
+                    float surfScale = lerp(0.11, 0.42, metal) * (qual >= 3 ? 1.15 : 1.0);
+                    c += env * Fibl * envMask * specMult * surfScale;
+                }
             }
         }
     }
