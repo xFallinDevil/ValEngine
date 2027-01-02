@@ -25,6 +25,7 @@ public:
         const std::vector<Paint>* pin = nullptr;
     } defuser;
     bool init(Renderer& v, const std::wstring& file, BotSkeleton& skeleton, std::string& error);
+    void drawShadow(Renderer& v, const Bots& bots, float k, const float vpShadow[16]);
     void draw(Renderer& v, const Bots& bots, float k, const Camera& cam, const Light& light, const World& world, const Vec3& sun,
         bool hasSun, const AirLight& air, ID3D11ShaderResourceView* reflection, float dt);
     BotHighlight highlight;

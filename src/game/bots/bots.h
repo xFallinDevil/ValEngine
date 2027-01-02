@@ -5,6 +5,7 @@
 #include "game/weapons/penetration.h"
 #include "game/weapons/weapon_stats.h"
 #include <functional>
+#include <memory>
 #include <optional>
 #include <random>
 #include <utility>
@@ -67,6 +68,8 @@ struct Bot {
     float nods = 0;
     float ready = 1;
     bool dissolves = false;
+    bool finisherAnim = false;
+    float finisherHideAt = 1.15f;
     std::optional<float> faces;
     float reaction = 0, accuracy = 1;
     std::optional<float> lean;
@@ -149,6 +152,8 @@ public:
     std::optional<Bot> fallen;
     Vec3 waist(const Bot& b, float k = 1) const;
     std::vector<int> agents;
+    std::shared_ptr<const BotClip> finisherClip;
+    float finisherPlayRate = 1.f;
     BotRules rules;
     std::function<BulletPath(const World&, const Vec3& from, const Vec3& dir, float range, BotGun)> crosses;
     BotPilot* pilot = nullptr;

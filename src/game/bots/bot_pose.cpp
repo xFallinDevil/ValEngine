@@ -108,6 +108,13 @@ void BotPose::join(Pose& r, const BotClip* c, float t, bool repeats, int body, f
     for (size_t i = 0; i < r.size(); i++) r[i] = weight >= 1 ? whole[i] : mix(r[i], whole[i], weight);
 }
 
+std::vector<Bone> BotPose::single(const BotClip& c, float t, int body) const {
+    const int b = std::clamp(body, 0, 1);
+    Pose r = s_->base[size_t(b)];
+    if (!c.frames[b].empty()) join(r, &c, t, false, b, 1.f);
+    return r;
+}
+
 void BotPose::add(Pose& r, const BotClip* c, float t, bool repeats, int body, float weight, bool upperOnly) const {
     if (!c || !c->additive || weight <= 0) return;
     Pose q;

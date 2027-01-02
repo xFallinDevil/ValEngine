@@ -195,6 +195,10 @@ ID3D11ShaderResourceView* Renderer::copyScene() {
 }
 
 void Renderer::copyDepth(ID3D11ShaderResourceView*& z, ID3D11ShaderResourceView*& mark) {
+    if (!dsv_ || !copyZ_) {
+        z = mark = nullptr;
+        return;
+    }
     P<ID3D11Resource> r;
     dsv_->GetResource(&r);
     ctx_->CopyResource(copyZ_.Get(), r.Get());
@@ -268,7 +272,7 @@ bool Renderer::targets() {
     return true;
 }
 
-void Renderer::flash(float exposure) {
+void Renderer::flash(float exposure, bool brightPass) {
     static const float tam[kFlashes] = {.3f, 1, 2, 10, 30, 64}, tint[kFlashes] = {.3465f, .138f, .1176f, .066f, .066f, .061f};
     ctx_->RSSetState(rs_.Get());
     ctx_->OMSetDepthStencilState(dsF_.Get(), 0);
@@ -300,7 +304,7 @@ void Renderer::flash(float exposure) {
     };
     for (int n = 0; n < kFlashes; n++) {
         Constants c{};
-        c.light[0] = n ? 0.f : 1.f;
+        c.light[0] = n ? 0.f : (brightPass ? 2.f : 1.f);
         c.light[2] = exposure;
         step(psDownscale_.Get(), n, 0, n ? flash_[n - 1][0].reads.Get() : srvI_.Get(),
             !n && noHalo_ ? srvNoHalo_.Get() : nullptr, c);
@@ -369,7 +373,7 @@ void Renderer::close(float exposure, Finish finish, float glow, const PostOption
     if (useSsao) ssaoPass(post.ssao);
     if (glow > 0) {
         ctx_->OMSetRenderTargets(0, nullptr, nullptr);
-        flash(exposure);
+        flash(exposure, post.brightPass);
         c.light[1] = glow;
     }
     c.bmin[0] = 1 / screenWidth();

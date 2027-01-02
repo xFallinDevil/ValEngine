@@ -57,6 +57,7 @@ public:
     void init(const BotSkeleton& s);
     // Bones inside their parents, facing +X. velocity: of the world. crouch: 0 standing, 1 crouched.
     std::vector<Bone> of(const BotMotion& m, const Vec3& velocity, float crouch, bool alive, int body) const;
+    std::vector<Bone> single(const BotClip& c, float t, int body) const;
     std::vector<Matrix> place(const std::vector<Bone>& pose, const Matrix& world) const;
 private:
     using Pose = std::vector<Bone>;
@@ -73,24 +74,23 @@ private:
     };
     struct Gun {
         std::array<Grip, 2> grips;  // from the hip and raised to the eye
-        Legs legs;
         const BotClip* reload = nullptr;
+        Legs legs;
     };
-    struct Held { const Grip* grip; float share; };
+    struct Held {
+        const Grip* grip;
+        float share;
+    };
+    struct Arm { int shoulder, elbow, hand, target, pole; };
+    struct Twist { int bone, of; float share; };
+    const Gun& gun(const char* name) const;
     void aim(Pose& r, float yaw, float pitch, float crouch, int body, const std::vector<Held>& held, const Legs& own) const;
-    // An arm: where its hand has to be and the side its elbow points to are bones that follow the weapon.
-    struct Arm { int shoulder = -1, elbow = -1, hand = -1, target = -1, pole = -1; };
     void reach(Pose& r, const Arm& arm) const;
     void twist(Pose& r, int body) const;
-    // Bones that help the skin of the arms and thighs: a share of the turn of another bone around its own length.
-    struct Twist { int bone, of; float share; };
-    std::vector<Twist> twists_;
-    std::array<Arm, 2> arms_;
-    std::vector<char> grip_, hands_;  // what the weapon has of the hands: kept by the steps and the breathing, and by the hits
-    std::map<std::string, Gun> guns_;
-    const Gun& gun(const char* name) const;
     const BotSkeleton* s_ = nullptr;
-    std::vector<char> upper_;  // bones from the chest up, and the weapon
-    const BotClip* defusal_[2][2]{};  // legs and chest: start and what repeats
-    const BotClip *breathe_ = nullptr, *jump_ = nullptr, *land_ = nullptr;
+    std::vector<char> upper_, grip_, hands_;
+    Arm arms_[2]{};
+    std::vector<Twist> twists_;
+    std::map<std::string, Gun> guns_;
+    const BotClip *breathe_ = nullptr, *jump_ = nullptr, *land_ = nullptr, *defusal_[2][2]{};
 };

@@ -174,6 +174,39 @@ void BotRenderer::drawGun(ID3D11DeviceContext* x, const Gun& gun, const Bot& b, 
     }
 }
 
+void BotRenderer::drawShadow(Renderer& v, const Bots& bots, float k, const float vpShadow[16]) {
+    if (!ok_) return;
+    ID3D11DeviceContext* x = v.ctx();
+    ModelFrame q{};
+    std::memcpy(q.vp, vpShadow, 64);
+    pi_.climb(x, pi_.cb.Get(), &q, sizeof q);
+    ID3D11Buffer* cbs[] = {pi_.cb.Get(), pi_.co.Get()};
+    x->VSSetConstantBuffers(0, 2, cbs);
+    x->IASetInputLayout(pi_.il.Get());
+    x->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    x->VSSetShader(pi_.vs.Get(), nullptr, 0);
+    x->PSSetShader(nullptr, nullptr, 0);
+    const size_t all = bots.list.size() + 1;
+    for (size_t which = 0; which < all; which++) {
+        if (!which && !bots.fallen) continue;
+        const Bot& b = which ? bots.list[which - 1] : *bots.fallen;
+        if (!b.exists) continue;
+        const auto g = bots.bones(b, k);
+        const AgentBody* agent = agents.at(b.agent);
+        const Model& body = agent ? agent->model : body_;
+        const auto& bodyMaterials = agent ? agent->mat : mat_;
+        const auto bodyBones = copyPose(body, agent ? agent->from : from_, g);
+        pi_.climb(x, pi_.co.Get(), bodyBones.data(), sizeof bodyBones);
+        const UINT st[] = {52, 64}, of[] = {0, 0};
+        ID3D11Buffer* vb[] = {body.vb.Get(), body.vb2.Get()};
+        x->IASetVertexBuffers(0, 2, vb, st, of);
+        x->IASetIndexBuffer(body.ib.Get(), DXGI_FORMAT_R32_UINT, 0);
+        for (const auto& s : body.sections)
+            if (const int md = bodyMaterials[size_t(s.material)].mode; md && md != 3)
+                x->DrawIndexed(UINT(s.total), UINT(s.start), 0);
+    }
+}
+
 void BotRenderer::draw(Renderer& v, const Bots& bots, float k, const Camera& cam, const Light& light, const World& world,
     const Vec3& sun, bool hasSun, const AirLight& air, ID3D11ShaderResourceView* reflection, float dt) {
     if (!ok_) return;

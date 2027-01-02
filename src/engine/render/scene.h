@@ -8,6 +8,9 @@
 class Scene {
 public:
     bool init(Renderer& v, const MapCpu& m, std::string& error);
+    bool beginDynamicShadow(Renderer& v, const Camera& cam, float outVp[16]);
+    void endDynamicShadow(Renderer& v);
+    void clearDynamicShadow() { hasDynShadow_ = false; }
     void draw(Renderer& v, const Camera& cam, const Light& light, int quality = 2);
     ID3D11ShaderResourceView* reflection() const { return srvR_.Get(); }
     static float study();
@@ -77,10 +80,10 @@ private:
     P<ID3D11BlendState> blend_, added_;
     P<ID3D11DepthStencilState> writes_, reads_, shadowDs_;
     P<ID3D11RasterizerState> rs_, rsS_;
-    P<ID3D11DepthStencilView> dsS_;
-    P<ID3D11ShaderResourceView> srvS_, srvP_, srvC_, srvR_;
-    float vpS_[16]{};
+    P<ID3D11DepthStencilView> dsS_, dsSDyn_;
+    P<ID3D11ShaderResourceView> srvS_, srvSDyn_, srvP_, srvC_, srvR_;
+    float vpS_[16]{}, vpSDyn_[16]{};
     Vec3 sun_, sunColor_, indirect_, mn_, mx_;
     float fog_[12]{};
-    bool shadowReady_ = false;
+    bool shadowReady_ = false, hasDynShadow_ = false;
 };

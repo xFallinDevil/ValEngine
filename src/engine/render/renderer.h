@@ -39,9 +39,10 @@ public:
     bool targets();
     enum class Finish { Game, Raw, Soft, Ultra };
     struct PostOptions {
-        float ssao = 0;     // 0..1 contact ambient occlusion strength
-        float fxaa = 0;     // 0 or 1 edge smoothing
-        float sharpen = 0;  // 0..1 RCAS contrast-adaptive sharpening
+        float ssao = 0;       // 0..1 contact ambient occlusion strength
+        float fxaa = 0;       // 0 or 1 edge smoothing
+        float sharpen = 0;    // 0..1 RCAS contrast-adaptive sharpening
+        bool brightPass = false;  // true: strict HDR bright-pass bloom (>1.0 linear) so dark walls/shadows never wash out
     };
     void close(float exposure, Finish finish = Finish::Game, float glow = 0, const PostOptions& post = {});
     void beginScreenColors(float exposure);
@@ -72,7 +73,7 @@ private:
     bool createTargets();
     void renew(bool isNewWindow);
     void toWindow();
-    void flash(float exposure);
+    void flash(float exposure, bool brightPass);
     void ssaoPass(float strength);
     void wholeScreen(ID3D11PixelShader* ps, ID3D11RenderTargetView* target, ID3D11ShaderResourceView* a,
         ID3D11ShaderResourceView* b, float exposure, const float* color = nullptr, float time = 0, float cover = 1);

@@ -14,8 +14,8 @@
 #include <atomic>
 #include <thread>
 
-static constexpr UINT kShadow = 8192;
-struct Frame { float vp[16], vpS[16], eye[4], sun[4], sunColor[4], light[4], indirect[4], fog[12]; };
+static constexpr UINT kShadow = 8192, kDynShadow = 2048;
+struct Frame { float vp[16], vpS[16], vpSDyn[16], eye[4], sun[4], sunColor[4], light[4], indirect[4], fog[12]; };
 
 struct Mat {
     float tint[4], tint2[4], ao[4], uses[4], uses2[4];
@@ -103,6 +103,14 @@ bool Scene::init(Renderer& v, const MapCpu& m, std::string& error) {
     c(d->CreateDepthStencilView(ts.Get(), &dv, &dsS_), "shadow");
     const CD3D11_SHADER_RESOURCE_VIEW_DESC sv(D3D11_SRV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R16_UNORM);
     c(d->CreateShaderResourceView(ts.Get(), &sv, &srvS_), "shadow");
+    {
+        P<ID3D11Texture2D> tdyn;
+        const CD3D11_TEXTURE2D_DESC ddyn(DXGI_FORMAT_R16_TYPELESS, kDynShadow, kDynShadow, 1, 1,
+            D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE);
+        c(d->CreateTexture2D(&ddyn, nullptr, &tdyn), "dynamic shadow");
+        if (ok) c(d->CreateDepthStencilView(tdyn.Get(), &dv, &dsSDyn_), "dynamic shadow");
+        if (ok) c(d->CreateShaderResourceView(tdyn.Get(), &sv, &srvSDyn_), "dynamic shadow");
+    }
     tex_.resize(m.textures.size());
     const auto create = [&](const TextureCpu& t) -> P<ID3D11ShaderResourceView> {
         const DXGI_FORMAT f = t.format == 1 ? (t.srgb ? DXGI_FORMAT_BC1_UNORM_SRGB : DXGI_FORMAT_BC1_UNORM) : t.format == 3
@@ -462,6 +470,43 @@ float Scene::study() {
     return v;
 }
 
+bool Scene::beginDynamicShadow(Renderer& v, const Camera& cam, float outVp[16]) {
+    if (!dsSDyn_) return false;
+    ID3D11DeviceContext* x = v.ctx();
+    const Vec3 f = sun_ * -1;
+    Vec3 r = cross({0, 0, 1}, f);
+    r = r * (1 / std::sqrt(std::max(1e-6f, dot(r, r))));
+    const Vec3 u = cross(f, r);
+    // Stabilize texel grid around camera so bot shadows never shimmer while walking
+    const float half = 2600.f, background = 12000.f;
+    const float texel = (2.f * half) / float(kDynShadow);
+    const float cx = std::floor(dot(r, cam.eye) / texel) * texel;
+    const float cy = std::floor(dot(u, cam.eye) / texel) * texel;
+    const float cz = dot(f, cam.eye);
+    const float m[16] = {
+        r.x / half, r.y / half, r.z / half, -cx / half,
+        u.x / half, u.y / half, u.z / half, -cy / half,
+        f.x / (2 * background), f.y / (2 * background), f.z / (2 * background), .5f - cz / (2 * background),
+        0, 0, 0, 1
+    };
+    std::memcpy(vpSDyn_, m, 64);
+    std::memcpy(outVp, m, 64);
+    ID3D11ShaderResourceView* nothing = nullptr;
+    x->PSSetShaderResources(13, 1, &nothing);
+    x->ClearDepthStencilView(dsSDyn_.Get(), D3D11_CLEAR_DEPTH, 1, 0);
+    x->OMSetRenderTargets(0, nullptr, dsSDyn_.Get());
+    x->OMSetDepthStencilState(shadowDs_.Get(), 0);
+    const CD3D11_VIEWPORT vp(0.f, 0.f, float(kDynShadow), float(kDynShadow));
+    x->RSSetViewports(1, &vp);
+    x->RSSetState(rsS_.Get());
+    hasDynShadow_ = true;
+    return true;
+}
+
+void Scene::endDynamicShadow(Renderer& v) {
+    v.ctx()->OMSetRenderTargets(0, nullptr, nullptr);
+}
+
 void Scene::draw(Renderer& v, const Camera& cam, const Light& light, int quality) {
     ID3D11DeviceContext* x = v.ctx();
     visiblePieces = calls = 0;
@@ -484,12 +529,13 @@ void Scene::draw(Renderer& v, const Camera& cam, const Light& light, int quality
     Frame q{};
     cameraMatrix(cam, v.aspect(), q.vp);
     std::memcpy(q.vpS, vpS_, 64);
+    std::memcpy(q.vpSDyn, vpSDyn_, 64);
     std::memcpy(q.eye, &cam.eye, 12);
     q.eye[3] = light.open;
     std::memcpy(q.sun, &sun_, 12);
     q.sun[3] = float(qClamp);
     std::memcpy(q.sunColor, &sunColor_, 12);
-    q.sunColor[3] = srvR_ ? 1.f : 0.f;
+    q.sunColor[3] = (srvR_ ? 1.f : 0.f) + (hasDynShadow_ && qClamp >= 2 ? 2.f : 0.f);
     std::memcpy(q.indirect, &indirect_, 12);
     std::memcpy(q.fog, fog_, 48);
     q.light[0] = light.sun;
@@ -503,6 +549,8 @@ void Scene::draw(Renderer& v, const Camera& cam, const Light& light, int quality
     findVisible(q.vp, cam, v.width(), maxDetail);
     x->RSSetState(rs_.Get());
     x->PSSetShaderResources(3, 1, srvS_.GetAddressOf());
+    ID3D11ShaderResourceView* dynSrv = hasDynShadow_ && qClamp >= 2 ? srvSDyn_.Get() : nullptr;
+    x->PSSetShaderResources(13, 1, &dynSrv);
     x->OMSetDepthStencilState(writes_.Get(), 0);
     x->VSSetShader(vs_.Get(), nullptr, 0);
     x->PSSetShader(nullptr, nullptr, 0);
