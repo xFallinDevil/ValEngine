@@ -5,14 +5,13 @@
 #include <string>
 #include <vector>
 
-inline constexpr const char* kMapVersion = "TRMa";
+inline constexpr const char* kMapVersion = "TRMb";
 
 struct TextureCpu {
     int format, srgb, w, h;
     std::vector<std::vector<unsigned char>> mips;
 };
 
-// x: map only, order in tools/extractor, Materials
 struct MaterialCpu {
     std::string name;
     int mode, color, normal, mra;
@@ -36,14 +35,14 @@ struct MeshCpu {
     std::vector<SectionCpu> s;
 };
 
-// lightDecal: scale and offset of the UV, then scale/add 0 and 1
 struct PieceCpu {
     int mesh;
     float m[16];
     std::vector<int> materials;
-    std::vector<unsigned char> surfaces;  // of each material
+    std::vector<unsigned char> surfaces;
     int colors, light, shadow;
     float lightDecal[20];
+    uint8_t detail = 0;  // 0=DM_Low, 1=DM_Medium, 2=DM_High
 };
 
 struct SpawnPoint {
@@ -51,27 +50,25 @@ struct SpawnPoint {
     float yaw;
 };
 
-// What moves or breaks (tools/extractor, Map.Parts). In the file it is closed and whole.
 struct PartCpu {
-    struct Piece { int index; bool showsLife; };  // showsLife: glows with the life left
+    struct Piece { int index; bool showsLife; };
     std::string name;
-    Vec3 opens;  // from closed to open; zero: it only breaks
-    float openTime = 0, closeTime = 0, wait = 0, life = 0;  // wait: seconds until the switch works again
-    bool touch = false, door = false, hasSwitch = false;  // touch: breaks when somebody goes through it
-    // Matrices as in the pieces, one row for each axis and the place in the last. at: where its particles come out
+    Vec3 opens;
+    float openTime = 0, closeTime = 0, wait = 0, life = 0;
+    bool touch = false, door = false, hasSwitch = false;
     float switchAt[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}, at[16]{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    Vec3 place;  // of the switch
-    int lamp = -1, lever = -1;  // pieces of the switch
-    Vec3 pivot, axis;  // of the lever, which turns by leverTurn (radians) in leverTime
+    Vec3 place;
+    int lamp = -1, lever = -1;
+    Vec3 pivot, axis;
     float leverTurn = 0, leverTime = 0;
-    std::string effect, breaks, starts, ends;  // particles and sounds
+    std::string effect, breaks, starts, ends;
     std::vector<Piece> pieces;
     Box box;
 };
 
 struct PartSound {
     SoundEvent event;
-    std::vector<std::vector<float>> curves;  // of each voice, by distance
+    std::vector<std::vector<float>> curves;
 };
 
 struct MapCpu {

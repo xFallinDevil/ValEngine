@@ -8,14 +8,12 @@
 class Scene {
 public:
     bool init(Renderer& v, const MapCpu& m, std::string& error);
-    void draw(Renderer& v, const Camera& cam, const Light& light);
+    void draw(Renderer& v, const Camera& cam, const Light& light, int quality = 2);
     ID3D11ShaderResourceView* reflection() const { return srvR_.Get(); }
-    static float study();  // VAL_VIEW; 1 to 9 show raw data, without the tone curve
+    static float study();
     int visiblePieces = 0, calls = 0;
-    // How a piece of the parts of the map that move or break is now, from where it was loaded: higher, turned around a line, gone, or
-    // glowing with another color.
     struct Change {
-        float up = 0, turn = 0;  // turn: radians around the axis that goes through the pivot
+        float up = 0, turn = 0;
         Vec3 pivot, axis;
         bool gone = false, glows = false;
         Vec3 glow;
@@ -38,13 +36,14 @@ private:
 
     struct PieceGpu {
         float m[12], light[20];
-        int colors, texture, x, glow;  // glow: of the piece instead of its materials, 0 to 10 in 10 bits each; 0: none
+        int colors, texture, x, glow;
     };
 
     struct Piece {
         Vec3 center;
         float radius;
         bool gone = false;
+        uint8_t detail = 0;
     };
 
     struct Moving {
@@ -54,17 +53,17 @@ private:
         Change now;
     };
 
-    // Depth: only the solid part of the scene, so that what ends up covered costs no light
     enum class Pass { Shadow, Depth, Color };
-    void findVisible(const float vp[16], const Camera& cam, float width);
+    void findVisible(const float vp[16], const Camera& cam, float width, int maxDetail);
     void drawGroups(Renderer& v, const std::vector<Group>& gs, Pass pass);
     void makeShadow(Renderer& v);
     std::vector<Mesh> meshes_;
     std::vector<Piece> pieces_;
-    std::map<int, Moving> moving_;  // of the parts of the map
-    std::vector<TurnedBox> boxes_;  // of each piece
+    std::map<int, Moving> moving_;
+    std::vector<TurnedBox> boxes_;
     Occlusion occlusion_;
-    float seenFrom_[16]{};  // the camera of visible_
+    float seenFrom_[16]{};
+    int seenDetail_ = -1;
     std::vector<Group> opaque_, transp_, sky_, effects_;
     std::vector<P<ID3D11ShaderResourceView>> tex_;
     std::vector<MaterialCpu> mat_;

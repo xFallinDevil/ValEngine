@@ -103,7 +103,6 @@ bool Scene::init(Renderer& v, const MapCpu& m, std::string& error) {
     c(d->CreateDepthStencilView(ts.Get(), &dv, &dsS_), "shadow");
     const CD3D11_SHADER_RESOURCE_VIEW_DESC sv(D3D11_SRV_DIMENSION_TEXTURE2D, DXGI_FORMAT_R16_UNORM);
     c(d->CreateShaderResourceView(ts.Get(), &sv, &srvS_), "shadow");
-    // the video card takes them from several threads at once
     tex_.resize(m.textures.size());
     const auto create = [&](const TextureCpu& t) -> P<ID3D11ShaderResourceView> {
         const DXGI_FORMAT f = t.format == 1 ? (t.srgb ? DXGI_FORMAT_BC1_UNORM_SRGB : DXGI_FORMAT_BC1_UNORM) : t.format == 3
@@ -181,8 +180,7 @@ bool Scene::init(Renderer& v, const MapCpu& m, std::string& error) {
     std::vector<PieceGpu> gpu;
     std::map<std::tuple<int, int, int, int, int>, std::vector<uint32_t>> gr;
     std::vector<bool> moves(m.pieces.size());
-    for (const PartCpu& p : m.parts)
-    {
+    for (const PartCpu& p : m.parts) {
         for (const PartCpu::Piece& i : p.pieces) moves[size_t(i.index)] = true;
         for (int i : {p.lamp, p.lever})
             if (i >= 0) moves[size_t(i)] = true;
@@ -208,11 +206,11 @@ bool Scene::init(Renderer& v, const MapCpu& m, std::string& error) {
         q.radius = g.radius * esc;
         for (int mt : p.materials)
             if (mat_[mt].mode == 5) {
-                // the card can turn to the camera
                 const Vec3 r = q.center - Vec3{k[12], k[13], k[14]};
                 q.radius += std::sqrt(dot(r, r)) * 2 + 150;
                 break;
             }
+        q.detail = p.detail;
         const uint32_t id = uint32_t(pieces_.size());
         pieces_.push_back(q);
         const bool turns = std::any_of(p.materials.begin(), p.materials.end(), [&](int mt) { return mat_[mt].mode == 5; });
@@ -220,10 +218,10 @@ bool Scene::init(Renderer& v, const MapCpu& m, std::string& error) {
         boxes_.push_back(turns ? TurnedBox{q.center, {{q.radius, 0, 0}, {0, q.radius, 0}, {0, 0, q.radius}}}
             : TurnedBox{q.center, {{k[0] * h.x, k[1] * h.x, k[2] * h.x}, {k[4] * h.y, k[5] * h.y, k[6] * h.y}, {k[8] * h.z, k[9] * h.z, k[10] * h.z}}});
         if (moves[id]) moving_[int(id)] = {pg, q.center, boxes_.back(), {}};
-        std::vector<Vec3> solid;  // what moves or breaks hides nothing behind it
+        std::vector<Vec3> solid;
         const MeshCpu& cpu = m.meshes[p.mesh];
         for (const SectionCpu& s : g.s)
-            if (!moves[id] && s.material >= 0 && s.material < int(p.materials.size()) && mat_[p.materials[s.material]].mode == 1)
+            if (!moves[id] && p.detail == 0 && s.material >= 0 && s.material < int(p.materials.size()) && mat_[p.materials[s.material]].mode == 1)
                 for (int i = s.start; i < s.start + s.total; i++) {
                     const Vec3 a = cpu.v[cpu.i[i]].p;
                     solid.push_back({a.x * k[0] + a.y * k[4] + a.z * k[8] + k[12], a.x * k[1] + a.y * k[5] + a.z * k[9] + k[13],
@@ -242,7 +240,6 @@ bool Scene::init(Renderer& v, const MapCpu& m, std::string& error) {
         (mat_[mt].mode == 5 ? effects_ : mat_[mt].mode == 4 ? sky_ : mat_[mt].mode == 3 ? transp_ : opaque_)
             .push_back({ma, se, mt, lu, only, ps});
     }
-    // water covers the background; translucents come on top
     std::stable_partition(effects_.begin(), effects_.end(), [&](const Group& g) { return (mat_[g.material].options & 15) == 6; });
     size_t largest = 1;
     for (const auto* l : {&opaque_, &transp_, &sky_, &effects_}) {
@@ -282,7 +279,6 @@ bool Scene::init(Renderer& v, const MapCpu& m, std::string& error) {
         c(d->CreateBuffer(&q, &s, &o), "material");
         matCb_.push_back(o);
     }
-    // The shadow covers the playable area; the distant scenery does not need it.
     for (const auto& i : m.spawnPoints) {
         mn_ = {std::min(mn_.x, i.pos.x), std::min(mn_.y, i.pos.y), 0};
         mx_ = {std::max(mx_.x, i.pos.x), std::max(mx_.y, i.pos.y), 0};
@@ -312,7 +308,6 @@ void Scene::changePiece(Renderer& v, int piece, const Change& now) {
         g.m[4 + k] = q.y;
         g.m[8 + k] = q.z;
     }
-    // whole pieces only: Direct3D ignores a part of one
     const UINT at = UINT(size_t(piece) * sizeof g);
     const D3D11_BOX place{at, 0, 0, at + UINT(sizeof g), 1, 1};
     v.ctx()->UpdateSubresource(place_.Get(), 0, &place, &g, 0, 0);
@@ -328,9 +323,10 @@ void Scene::changePiece(Renderer& v, int piece, const Change& now) {
     shadowReady_ = false;
 }
 
-void Scene::findVisible(const float vp[16], const Camera& cam, float width) {
-    if (visible_.size() == pieces_.size() && !std::memcmp(seenFrom_, vp, sizeof seenFrom_)) return;
+void Scene::findVisible(const float vp[16], const Camera& cam, float width, int maxDetail) {
+    if (visible_.size() == pieces_.size() && seenDetail_ == maxDetail && !std::memcmp(seenFrom_, vp, sizeof seenFrom_)) return;
     std::memcpy(seenFrom_, vp, sizeof seenFrom_);
+    seenDetail_ = maxDetail;
     float pl[20];
     for (int k = 0; k < 5; k++) {
         for (int i = 0; i < 4; i++)
@@ -341,7 +337,7 @@ void Scene::findVisible(const float vp[16], const Camera& cam, float width) {
     visible_.assign(pieces_.size(), 1);
     for (size_t i = 0; i < pieces_.size(); i++) {
         const Piece& p = pieces_[i];
-        if (p.gone) visible_[i] = 0;
+        if (p.gone || int(p.detail) > maxDetail) visible_[i] = 0;
         for (int k = 0; k < 5; k++)
             if (pl[k * 4] * p.center.x + pl[k * 4 + 1] * p.center.y + pl[k * 4 + 2] * p.center.z + pl[k * 4 + 3] < -p.radius) {
                 visible_[i] = 0;
@@ -354,7 +350,6 @@ void Scene::findVisible(const float vp[16], const Camera& cam, float width) {
 
 void Scene::drawGroups(Renderer& v, const std::vector<Group>& gs, Pass pass) {
     const bool shadow = pass == Pass::Shadow, deep = pass == Pass::Depth, solid = &gs == &opaque_ && !shadow && !deep;
-    // First gathers the visible instances into a single buffer; then draws each group from it.
     ID3D11DeviceContext* x = v.ctx();
     struct Slice {
         const Group* g;
@@ -467,9 +462,11 @@ float Scene::study() {
     return v;
 }
 
-void Scene::draw(Renderer& v, const Camera& cam, const Light& light) {
+void Scene::draw(Renderer& v, const Camera& cam, const Light& light, int quality) {
     ID3D11DeviceContext* x = v.ctx();
     visiblePieces = calls = 0;
+    const int qClamp = std::clamp(quality, 0, 3);
+    const int maxDetail = qClamp >= 2 ? 2 : qClamp;
     x->IASetInputLayout(il_.Get());
     x->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     x->PSSetSamplers(0, 1, sa_.GetAddressOf());
@@ -478,6 +475,7 @@ void Scene::draw(Renderer& v, const Camera& cam, const Light& light) {
     ID3D11ShaderResourceView* dataP[] = {srvP_.Get(), srvC_.Get()};
     x->VSSetShaderResources(8, 2, dataP);
     x->PSSetShaderResources(8, 1, dataP);
+    x->PSSetShaderResources(11, 1, srvR_.GetAddressOf());
     x->VSSetConstantBuffers(0, 1, cb_.GetAddressOf());
     x->PSSetConstantBuffers(0, 1, cb_.GetAddressOf());
     x->OMSetBlendState(nullptr, nullptr, ~0u);
@@ -489,7 +487,9 @@ void Scene::draw(Renderer& v, const Camera& cam, const Light& light) {
     std::memcpy(q.eye, &cam.eye, 12);
     q.eye[3] = light.open;
     std::memcpy(q.sun, &sun_, 12);
+    q.sun[3] = float(qClamp);
     std::memcpy(q.sunColor, &sunColor_, 12);
+    q.sunColor[3] = srvR_ ? 1.f : 0.f;
     std::memcpy(q.indirect, &indirect_, 12);
     std::memcpy(q.fog, fog_, 48);
     q.light[0] = light.sun;
@@ -500,7 +500,7 @@ void Scene::draw(Renderer& v, const Camera& cam, const Light& light) {
     static const auto t0 = std::chrono::steady_clock::now();
     q.indirect[3] = std::chrono::duration<float>(std::chrono::steady_clock::now() - t0).count();
     multiply(x, cb_.Get(), q);
-    findVisible(q.vp, cam, v.width());
+    findVisible(q.vp, cam, v.width(), maxDetail);
     x->RSSetState(rs_.Get());
     x->PSSetShaderResources(3, 1, srvS_.GetAddressOf());
     x->OMSetDepthStencilState(writes_.Get(), 0);
@@ -521,7 +521,6 @@ void Scene::draw(Renderer& v, const Camera& cam, const Light& light) {
     x->OMSetBlendState(blend_.Get(), nullptr, ~0u);
     drawGroups(v, transp_, Pass::Color);
     if (ver == 11) {
-        // study: without effects, to measure their cost
         x->OMSetBlendState(nullptr, nullptr, ~0u);
         return;
     }

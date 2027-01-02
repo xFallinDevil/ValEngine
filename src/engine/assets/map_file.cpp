@@ -50,7 +50,6 @@ namespace {
                 }
             }
         }
-        // the events come with the volume of each voice after them, so they are read one by one
         const size_t sounds = l.count(8);
         for (size_t k = 0; k < sounds; k++) {
             PartSound s;
@@ -124,6 +123,7 @@ bool loadMap(const std::wstring& file, MapCpu& m, std::string& error) try {
         a.light = l.one<int>();
         a.shadow = l.one<int>();
         l.copy(a.lightDecal, 80);
+        a.detail = l.one<unsigned char>();
         if (a.mesh < 0 || a.mesh >= int(m.meshes.size())) throw std::runtime_error("bad part");
         if (a.light < -1 || a.light >= nt || a.shadow < -1 || a.shadow >= nt || a.colors < -1
             || (a.colors >= 0 && a.colors + m.meshes[a.mesh].v.size() > m.colors.size()))

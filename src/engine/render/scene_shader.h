@@ -1,16 +1,15 @@
 // HLSL of scene.cpp, compiled when the application starts.
+// Supports 4 quality tiers via sun.w: 0=Low, 1=Medium, 2=VALORANT Max, 3=Ultra+.
 #pragma once
 
 static const char* kFx = R"(
-// The scenery follows the versions VALORANT compiles for "Material Quality: Low": color, baked light and shadow, without relief,
-// roughness or reflections.
-// light: sun, ambient, study in w; exposure enters in the final step; eye.w: Light::open
+// light: sun, ambient, exposure, study(w); eye.w: Light::open; sun.w: quality(0..3); sunColor.w: hasReflectionCube
 cbuffer Q : register(b0) {
     row_major float4x4 vp, vpS;
     float4 eye, sun, sunColor, light, indirect, nv0, nv1, nv2;
 };
 
-// uses: color, normal, mra, cutout; ao.w: glow; tint.w: blend power; xn, except in the effects: Low Brightness, Metallic, -, AO
+// uses: color, normal, mra, cutout; ao.w: glow; tint.w: blend power; xn: Low Brightness, Metallic, Roughness, AO
 cbuffer M : register(b1) {
     float4 tint, tint2, ao;
     float4 uses, uses2;
@@ -32,7 +31,10 @@ Texture2D tMra : register(t2);
 Texture2D tS : register(t3);
 Texture2D tLight : register(t4);
 Texture2D tColor2 : register(t5);
+Texture2D tNor2 : register(t6);
+Texture2D tMra2 : register(t7);
 Texture2D tTo : register(t10);
+TextureCube tRefl : register(t11);
 SamplerState s0 : register(s0);
 SamplerComparisonState s1 : register(s1);
 SamplerState s2 : register(s2);
@@ -71,30 +73,53 @@ V vs(E q) {
     o.l = q.l * e.lightUv.xy + e.lightUv.zw;
     o.color = e.colors >= 0 ? colors[e.colors + q.v] : float4(1, 1, 1, 1);
     float3 x = float3(e.a.x, e.b.x, e.c.x), y = float3(e.a.y, e.b.y, e.c.y), z = float3(e.a.z, e.b.z, e.c.z);
-    float d = dot(cross(x, y), z) < 0 ? -1 : 1;  // cofactors: correct normal with scale and mirroring
+    float d = dot(cross(x, y), z) < 0 ? -1 : 1;
     o.n = d * (cross(y, z) * q.n.x + cross(z, x) * q.n.y + cross(x, y) * q.n.z);
     o.mirrored = d < 0;
     return o;
 }
 
-float shadow(float3 w, float3 n) {
+static const float2 kPoisson16[16] = {
+    {-0.94201624, -0.39906216}, { 0.94558609, -0.76890725}, {-0.09418410, -0.92938870}, { 0.34495938,  0.29387760},
+    {-0.91588581,  0.45771432}, {-0.81544232, -0.87912464}, {-0.38277543,  0.27676845}, { 0.97484398,  0.75648379},
+    { 0.44323325, -0.97511554}, { 0.53742981, -0.47373420}, {-0.26496911, -0.41893023}, { 0.79197514,  0.19090188},
+    {-0.24188840,  0.99706507}, {-0.81409955,  0.91437590}, { 0.19984126,  0.78641367}, { 0.14383161, -0.14100790}
+};
+
+float shadow(float3 w, float3 n, float2 sp, int qual) {
     float4 q = mul(vpS, float4(w + n * 6, 1));
     float2 uv = q.xy * float2(.5, -.5) + .5;
     if (any(uv != saturate(uv))) return 1;
+    if (qual >= 3) {
+        float ang = 6.2831853 * frac(52.9829189 * frac(dot(sp, float2(0.06711056, 0.00583715))));
+        float ca = cos(ang), sa = sin(ang);
+        float2x2 rot = float2x2(ca, -sa, sa, ca);
+        float rad = 2.35 / 8192.0;
+        float r = 0;
+        [unroll] for (int k = 0; k < 16; k++)
+            r += tS.SampleCmpLevelZero(s1, uv + mul(rot, kPoisson16[k]) * rad, q.z - .00045);
+        return r * (1.0 / 16.0);
+    }
     float r = 0;
     [unroll] for (int y = -1; y <= 1; y++) [unroll] for (int x = -1; x <= 1; x++) r += tS.SampleCmpLevelZero(s1,
         uv + float2(x, y) / 8192., q.z - .0004);
     return r / 9;
 }
 
-// The game's height fog. It does not have the glow around the sun that the file asks for: the programs leave it out.
 float3 fog(float3 c, float3 w) {
     float3 r = w - eye.xyz;
     float d = length(r), res = d - nv0.w;
     if (nv0.x <= 0 || res <= 0) return c;
     float ex = nv0.w / d, q = max(-127, nv0.y * r.z * (1 - ex)), den = nv0.x * exp2(-nv0.y * (eye.z + r.z * ex - nv0.z));
     float t = max(saturate(exp2(-den * res * (abs(q) > .01 ? (1 - exp2(-q)) / q : .693147 - .240227 * q))), 1 - nv1.w);
-    return c * t + nv1.rgb * (1 - t);
+    float3 fogCol = nv1.rgb;
+    int qual = int(sun.w + .5);
+    if (qual >= 2 && dot(nv2.rgb, nv2.rgb) > 1e-6) {
+        float sunDot = saturate(dot(r / max(d, 1e-4), sun.xyz));
+        float scatter = pow(sunDot, max(nv2.w, 2.0));
+        fogCol += nv2.rgb * scatter * (qual >= 3 ? 1.15 : 0.85);
+    }
+    return c * t + fogCol * (1 - t);
 }
 
 float weight(float va, float ta, float m, float p) {
@@ -102,30 +127,77 @@ float weight(float va, float ta, float m, float p) {
     return q <= 0 ? 0 : min(1, pow(q, p));
 }
 
-// Baked map light: color in LogLUV in the top half of the texture. The bottom half has its direction, which Low does not use.
 float3 bakedLight(Piece e, float2 uv) {
     float4 a = tLight.Sample(s2, uv * float2(1, .5));
     return max(0, (exp2(a.w * e.e0.w + e.s0.w) - .01858136) * (a.rgb * a.rgb * e.e0.rgb + e.s0.rgb));
 }
 
+float3 perturbNormal(float3 n, float3 w, float2 uv, float3 mapN) {
+    float3 dp1 = ddx(w), dp2 = ddy(w);
+    float2 duv1 = ddx(uv), duv2 = ddy(uv);
+    float3 dp2perp = cross(dp2, n), dp1perp = cross(n, dp1);
+    float3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+    float3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+    float m2 = max(dot(T, T), dot(B, B));
+    if (m2 < 1e-8) return n;
+    float invmax = rsqrt(m2);
+    return normalize(T * (mapN.x * invmax) + B * (mapN.y * invmax) + n * mapN.z);
+}
+
+float3 decodeNormal(float2 rg) {
+    float2 xy = rg * 2.0 - 1.0;
+    return float3(xy, sqrt(saturate(1.0 - dot(xy, xy))));
+}
+
+float3 fresnelSchlickRough(float cosTheta, float3 F0, float rough) {
+    return F0 + (max((1.0 - rough).xxx, F0) - F0) * pow(saturate(1.0 - cosTheta), 5.0);
+}
+
+float ggxSpec(float3 n, float3 v, float3 l, float rough, float3 F0, out float3 F) {
+    float3 h = normalize(v + l);
+    float NoL = saturate(dot(n, l)), NoV = max(dot(n, v), 1e-4), NoH = saturate(dot(n, h)), VoH = saturate(dot(v, h));
+    float a = max(rough * rough, 0.004);
+    float a2 = a * a;
+    float d = NoH * NoH * (a2 - 1.0) + 1.0;
+    float D = a2 / (3.14159265 * d * d + 1e-6);
+    float k = (rough + 1.0) * (rough + 1.0) * 0.125;
+    float G = (NoV / (NoV * (1.0 - k) + k)) * (NoL / (NoL * (1.0 - k) + k));
+    F = F0 + (1.0 - F0) * pow(1.0 - VoH, 5.0);
+    return D * G / (4.0 * NoV * NoL + 1e-4) * NoL;
+}
+
 float4 ps(V i, bool front : SV_IsFrontFace) : SV_Target {
     if ((op.x & 4194304) && front != (i.mirrored != 0)) discard;
+    int qual = int(sun.w + .5);
     Piece e = pieces[i.id];
     float4 t = uses.x > 0 ? tColor.Sample(s0, i.uv) : float4(1, 1, 1, 1);
     if (uses.w == 1) clip(t.a - .33);
-    if (op.x & 524288) t = float4(t.aaa, t.b);  // drawing painted on the walls: the shape is in the blue
+    if (op.x & 524288) t = float4(t.aaa, t.b);
     if (uses.w == 3) return float4((fog(t.rgb, i.w)), 1);
-    float3 n = normalize(i.n), v = normalize(eye.xyz - i.w);
-    if (e.light < 0 && dot(n, v) < 0) n = -n;
+    float3 geoN = normalize(i.n), v = normalize(eye.xyz - i.w);
+    if (e.light < 0 && dot(geoN, v) < 0) geoN = -geoN;
     float3 color = t.rgb * tint.rgb;
+    float blendK = 0;
+    float2 uvB = i.uv * xm.w;
     if (op.x & 2) {
-        // layer B where the vertex alpha is high, cut by the relief in the texture alpha
-        float2 uvB = i.uv * xm.w;
         float4 b = uses2.x > 0 ? tColor2.Sample(s0, uvB) : float4(1, 1, 1, 1);
         float ta = op.x & 2048 && uses2.x > 0 ? tColor2.Sample(s0, i.uv).a : t.a;
         if (op.x & 16) ta = 1 - ta;
-        float k = weight(i.color.a, ta, xm.x, tint.w);
-        if (op.x & 512) color = lerp(color, op.x & 1024 ? tint2.rgb : b.rgb * tint2.rgb, k);
+        blendK = weight(i.color.a, ta, xm.x, tint.w);
+        if (op.x & 512) color = lerp(color, op.x & 1024 ? tint2.rgb : b.rgb * tint2.rgb, blendK);
+    }
+    float3 n = geoN;
+    bool hasNor = false;
+    if (qual >= 1 && (uses.y > 0 || ((op.x & 2) && uses2.y > 0))) {
+        float3 nA = uses.y > 0 ? decodeNormal(tNor.Sample(s0, i.uv).rg) : float3(0, 0, 1);
+        float3 mapN = nA;
+        if (op.x & 2) {
+            float3 nB = (op.x & 128) ? float3(0, 0, 1)
+                : ((op.x & 256) && uses2.y > 0 ? decodeNormal(tNor2.Sample(s0, uvB).rg) : float3(0, 0, 1));
+            mapN = normalize(lerp(nA, nB, blendK));
+        }
+        n = perturbNormal(geoN, i.w, i.uv, mapN);
+        hasNor = true;
     }
     float oc = 0;
     if (e.ao >= 0) {
@@ -136,40 +208,81 @@ float4 ps(V i, bool front : SV_IsFrontFace) : SV_Target {
     if (op.x & 1) color *= i.color.rgb;
     color = saturate(color * xn.x);
     float3 l = 0;
-    float dark = 1;  // how much of the light is made here instead of baked
+    float dark = 1;
+    float bakedY = 0;
     if (e.light >= 0) {
-        // The sun is already baked here. The settings act by range: "ambient" on the low light and "sun" on what goes beyond it.
         l = bakedLight(e, i.l);
-        float y = dot(l, float3(.3, .59, .11)), base = min(y, .6);
-        l *= (base * light.y + (y - base) * light.x) / max(y, 1e-4) * indirect.rgb;
-        // What nobody could see in the map was baked black, and shows when something moves the buildings: a light with open over 1 fills it.
-        dark = eye.w > 1 ? 1 - smoothstep(.02, .45, y) : 0;
-        if (dot(n, v) < 0) n = -n;
+        bakedY = dot(l, float3(.3, .59, .11));
+        float base = min(bakedY, .6);
+        l *= (base * light.y + (bakedY - base) * light.x) / max(bakedY, 1e-4) * indirect.rgb;
+        if (qual >= 1 && hasNor) {
+            float4 dirRaw = tLight.Sample(s2, i.l * float2(1, .5) + float2(0, .5));
+            float3 sh = dirRaw.rgb * e.e1.rgb + e.s1.rgb;
+            float shW = max(dirRaw.w * e.e1.w + e.s1.w, 0.25);
+            float dirDot = saturate(dot(sh, n) / shW + 0.30);
+            l *= lerp(0.70, 1.18, dirDot);
+        }
+        dark = eye.w > 1 ? 1 - smoothstep(.02, .45, bakedY) : 0;
+        if (dot(geoN, v) < 0) { geoN = -geoN; n = -n; }
     }
+    float shVis = 1;
+    if (dark > 0 || qual >= 2) shVis = shadow(i.w, geoN, i.p.xy, qual);
     if (dark > 0) {
-        float s = shadow(i.w, n);
         float3 sky = lerp(float3(.46, .42, .38), float3(.72, .84, 1), n.z * .5 + .5);
-        if (e.light >= 0) sky *= float3(1.3, 1.45, 1.9);  // as blue as the baked shade around it
-        l = lerp(l, sunColor.rgb * saturate(dot(n, sun.xyz)) * s * light.x * 2 + sky * light.y * .35 * eye.w, dark);
+        if (e.light >= 0) sky *= float3(1.3, 1.45, 1.9);
+        l = lerp(l, sunColor.rgb * saturate(dot(n, sun.xyz)) * shVis * light.x * 2 + sky * light.y * .35 * eye.w, dark);
+    }
+    float metal = saturate(xn.y);
+    float rough = saturate(xn.z);
+    float matAo = saturate(xn.w);
+    if (qual >= 2) {
+        float3 mraA = uses.z > 0 ? tMra.Sample(s0, i.uv).rgb : float3(metal, rough, matAo);
+        float rA = uses.z > 0 ? clamp(mraA.g * xa.x, xa.y, xa.z) : rough;
+        float mA = uses.z > 0 ? mraA.r : metal;
+        float aA = uses.z > 0 ? mraA.b : matAo;
+        if ((op.x & 2) && uses2.z > 0) {
+            float3 mraB = tMra2.Sample(s0, uvB).rgb;
+            float rB = clamp(mraB.g * xb.x, xb.y, xb.z);
+            rA = lerp(rA, rB, blendK);
+            mA = lerp(mA, mraB.r, blendK);
+            aA = lerp(aA, mraB.b, blendK);
+        }
+        rough = clamp(rA, 0.08, 0.96);
+        metal = saturate(mA);
+        matAo = lerp(1.0, saturate(aA), qual >= 3 ? 0.85 : 0.65);
     }
     float3 c;
     if (op.x & 262144)
-        c = color;  // unlit material
+        c = color;
     else {
         if (xb.w > 0 && xb.w <= .99) l += saturate(xb.w - dot(l, float3(.3, .59, .11))) * xl.rgb;
-        c = color * (1 - saturate(xn.y)) * l * saturate(xn.w);
+        c = color * (1 - metal) * l * matAo;
+        if (qual >= 2) {
+            float3 F0 = lerp(float3(0.04, 0.04, 0.04), color, metal);
+            float specMult = clamp(xa.w, 0.25, 2.0) * (qual >= 3 ? 1.15 : 0.95);
+            float sunShare = e.light >= 0 ? smoothstep(0.18, 0.72, bakedY) : 1.0;
+            float3 Fdir;
+            float spec = ggxSpec(n, v, sun.xyz, rough, F0, Fdir);
+            c += Fdir * spec * sunColor.rgb * shVis * sunShare * light.x * specMult * 0.85;
+            if (sunColor.w > 0.5) {
+                float3 reflDir = reflect(-v, n);
+                float3 env = tRefl.SampleLevel(s0, reflDir, rough * 6.5).rgb;
+                float NoV = saturate(dot(n, v));
+                float3 Fibl = fresnelSchlickRough(NoV, F0, rough);
+                float envWeight = saturate(dot(l, float3(.3, .59, .11)) * 0.9 + 0.12) * matAo;
+                c += env * Fibl * envWeight * specMult * (qual >= 3 ? 0.42 : 0.30);
+            }
+        }
     }
     if (op.x & 8) {
         if (op.x & 2) c += t.rgb * t.a * ao.w;
         else {
-            // BaseEnv_MAT_V4: the alpha says where it glows; pieces that change of color bring their own
             float k = t.a * ao.w;
             float3 g = e.glow ? float3(e.glow >> 20 & 1023, e.glow >> 10 & 1023, e.glow & 1023) / 102.3 : tint2.rgb;
             c = (op.x & 1048576 ? 0 : c) + (k > 0 ? min(pow(k, tint.w), 1) * g : 0);
         }
     }
     if (light.w > 0 && light.w < 10) {
-        // study views (VAL_VIEW)
         float3 d = light.w == 1 ? (e.light >= 0 ? bakedLight(e, i.l) : float3(1, 0, 1)) * .5 : light.w == 2 ? color
             : light.w == 3 ? i.color.rgb : light.w == 4 ? i.color.aaa : light.w == 5 ? t.aaa : light.w == 6 ? n * .5 + .5
             : oc.xxx;
@@ -200,7 +313,6 @@ float4 psC(float4 p : SV_Position, float3 d : D) : SV_Target {
     return float4((c), 1);
 }
 
-// ---- Scene effects: light shaft, lamp glow, smoke, waterfalls and water. indirect.w: seconds since the start.
 Texture2D tZ : register(t12);
 
 float3 rotate(float3 p, float3 e, float a) {
@@ -285,7 +397,7 @@ float4 psE(V i) : SV_Target {
         a = (read(tMra, 2, (uv + h) * xm.z + float2(0, -60 * s)).r + 1.2 - uv.y * (i.color.r * 5 + 1.2)) * i.color.a
             * read(tColor2, 3, float2(uv.y * .5 + h - 21 * s, uv.x)).r * xm.y;
     } else if (type == 7)
-        return float4((read(tColor, 0, uv + t * xm.xy).rgb * c), 0);  // adds over the background
+        return float4((read(tColor, 0, uv + t * xm.xy).rgb * c), 0);
     else if (type == 8) {
         clip(dot(n, v));
         a = read(tColor, 0, uv + float2(t * xm.z, 0)).r * i.color.a * xm.x * .96 * (1 - raise(1 - saturate(dot(n, v)), xm.y))
@@ -296,7 +408,6 @@ float4 psE(V i) : SV_Target {
     }
     a = saturate(a);
     if (light.w == 10) {
-        // VAL_VIEW=10: where there is an effect
         a = saturate(a * 4);
         return float4(a, 0, a, a);
     }

@@ -8,15 +8,13 @@
 #include <utility>
 
 static constexpr float kDegrees = .0174532925f;
-// Killed by the spike (FXC_RadianiteBombKill): the body falls slower, by a rate it draws from .55 to .75, and is gone while it does.
 static constexpr float kBlastDeath = .65f, kDissolved = .7f;
 
 static float norm(const Vec3& v) { return std::sqrt(dot(v, v)); }
 static float turnTo(float from, float to) { return std::remainder(to - from, 360 * kDegrees); }
 
-// Clip of a hit or of a death by the side of the body the bullet comes from.
 static const char* sideClip(const char* what, int region, const Vec3& dir, float feet, const char* end = "") {
-    static std::set<std::string> names;  // few, and they stay
+    static std::set<std::string> names;
     static constexpr const char *kRegions[] = {"_Body", "_Head", "_Leg"}, *kSides[] = {"_Front", "_Right", "_Back", "_Left"};
     const int side = int(std::lround(turnTo(feet, std::atan2(-dir.y, -dir.x)) / (90 * kDegrees)) + 4) % 4;
     return names.insert(std::string(what) + kRegions[region] + kSides[side] + end).first->c_str();
@@ -107,7 +105,6 @@ void Bots::init(BotSkeleton e, std::vector<Vec3> points) {
         if (const auto i = skeleton.reloadLoops.find(name); i != skeleton.reloadLoops.end()) std::tie(q.from, q.until) = i->second;
     }
     auto height = [&](float crouch, float se) {
-        // middle of the head box
         const auto r = pose_.place(pose_.of({}, {}, crouch, true, 0), Matrix{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1});
         for (const Hitbox& c : skeleton.boxes)
             if (c.region == Head) return transformPoint((c.a + c.b) * .5f, r[size_t(c.bone)]).z;
@@ -117,7 +114,6 @@ void Bots::init(BotSkeleton e, std::vector<Vec3> points) {
     crouchedHead_ = height(1, standingHead_ - 40);
 }
 
-// A random agent among those ready, different from the ones already on the map while there are enough.
 void Bots::dress(Bot& b) {
     std::vector<int> all, free;
     for (int i = 0; i < int(agents.size()); i++) {
@@ -134,7 +130,6 @@ float Bots::head(const Bot& b) const {
     return crouchedHead_ + (standingHead_ - crouchedHead_) * std::clamp((b.j.height - 156) / 40, 0.f, 1.f);
 }
 
-// Looks beside p, which the player sees, for a standing place where the player does not see the bot.
 bool Bots::hideout(Bot& b, const World& m, const Vec3& eye, const Vec3& p) {
     const float g = std::atan2(eye.y - p.y, eye.x - p.x);
     const Vec3 side{-std::sin(g), std::cos(g), 0}, middle{0, 0, 100}, high{0, 0, standingHead_};
@@ -186,21 +181,18 @@ bool Bots::spawn(Bot& b, const World& m, const Player& player) {
     }
     if (points_.empty()) return false;
     std::uniform_int_distribution<size_t> u(0, points_.size() - 1);
-    int radii = 0;  // few map searches at a time, so the frame does not stall; the rest waits for the next attempt
+    int radii = 0;
     for (int n = 0; n < 60 && radii < 3; n++) {
         const Vec3 p = points_[u(rng_)];
         const float d = norm(p + Vec3{0, 0, 150} - eye);
         if (d < rules.distMin || d > rules.distMax) continue;
         radii++;
-        if (!m.sees(eye, p + Vec3{0, 0, 150}))
-            continue;  // always spawns in view
+        if (!m.sees(eye, p + Vec3{0, 0, 150})) continue;
         bool nearby = false;
         for (const Bot& o : list) nearby |= &o != &b && o.exists && norm(o.j.pos - p) < 200;
         if (nearby) continue;
         appear(p);
         b.side = rng_() & 1 ? 1.f : -1.f;
-        // Reference measurement: 45% stand still, 41% move after shooting, 7% crouched and the rest follow a path, which here
-        // becomes back and forth or peeking.
         b.mode = rules.mode;
         const unsigned luck = rng_() % 100;
         if (b.mode == Blended) {
@@ -216,7 +208,6 @@ bool Bots::spawn(Bot& b, const World& m, const Player& player) {
             } else b.mode = BackAndForth;
         }
         if (b.mode != Peeking) {
-            // 300 uu: the distance of the back and forth drills
             const float g = std::atan2(eye.y - p.y, eye.x - p.x);
             const Vec3 l{-std::sin(g) * b.side, std::cos(g) * b.side, 0};
             b.pointA = p;
@@ -227,11 +218,8 @@ bool Bots::spawn(Bot& b, const World& m, const Player& player) {
     return false;
 }
 
-// Chance of the burst continuing after the 1st, 2nd, 3rd and 4th shot onwards, by distance (up to 10 m, up to 20 m, farther):
-// reference measurement for automatic weapons.
 static constexpr float kContinuous[3][4] = {{.88f, .83f, .89f, .91f}, {.84f, .69f, .85f, .88f}, {.71f, .46f, .72f, .83f}};
 
-// One shot, straight along dir, with all its pellets. The body of the player is three capsules.
 void Bots::fire(Bot& b, const World& m, const Player& player, const Vec3& from, const Vec3& dir, float away) {
     const WeaponStats& w = guns_[size_t(b.gun)];
     const Vec3 eye = player.pos + Vec3{0, 0, player.eye};
@@ -307,7 +295,6 @@ void Bots::reload(Bot& b) {
     b.wait = reloadTime(b.gun);
 }
 
-// Whether it is worth shooting there: nothing between, or only walls that leave enough of the damage.
 bool Bots::reaches(const World& m, const Vec3& from, const Vec3& dir, float away, BotGun gun) const {
     constexpr float kLeast = .3f;
     if (!m.raycast(from, from + dir * away).found) return true;
@@ -316,10 +303,8 @@ bool Bots::reaches(const World& m, const Vec3& from, const Vec3& dir, float away
     return path.until >= away - 1 && path.left(away) >= kLeast;
 }
 
-// Whoever saw the player go behind something that its bullets cross shoots through it for a moment, at where the player must be by the
-// way it was moving. It does not know where the player really is: turning back is enough to escape.
 void Bots::suspect(Bot& b, const World& m, const Player& player, float dt) {
-    constexpr float kChance = .7f, kKnows = .2f, kAhead = .35f;  // seconds
+    constexpr float kChance = .7f, kKnows = .2f, kAhead = .35f;
     if (!rules.lifelike || !rules.shootBack || b.dozes || b.seesPlayer || !b.aware) b.guesses = 0;
     if (b.seesPlayer) {
         b.knew = b.aware && (b.knew || b.tSees > kKnows);
@@ -343,17 +328,14 @@ void Bots::suspect(Bot& b, const World& m, const Player& player, float dt) {
     b.guessIn = .1f + .25f * u(rng_);
 }
 
-// The chest, or the head when what covers the chest stops the bullet.
 Vec3 Bots::exposed(const World& m, const Vec3& from, const Player& player, BotGun gun) const {
     const Vec3 chest = player.pos + Vec3{0, 0, player.height * .62f}, d = chest - from;
     const float away = std::max(1.f, norm(d));
     return reaches(m, from, d * (1 / away), away, gun) ? chest : player.pos + Vec3{0, 0, player.eye};
 }
 
-// A sniper rifle: one shot after the reaction, that nearly always hits the chest; then the bolt, and another. Whoever moves is harder to
-// hit.
 void Bots::snipe(Bot& b, const World& m, const Player& player, float dt) {
-    constexpr float kMoving = .8f, kAimsAgain = .5f;  // share of the accuracy against who runs; seconds, when the rifle is faster than that
+    constexpr float kMoving = .8f, kAimsAgain = .5f;
     b.wait = std::max(0.f, b.wait - dt);
     if (b.tSees < b.reaction * rules.slower * b.ready || b.wait > 0 || b.holdsFire) return;
     std::uniform_real_distribution<float> u(0, 1);
@@ -366,7 +348,6 @@ void Bots::snipe(Bot& b, const World& m, const Player& player, float dt) {
     if (--b.magazine <= 0) reload(b);
 }
 
-// The bot reacts after seeing the player, starts with the aim far off and closes in. Fires bursts, standing still.
 void Bots::aim(Bot& b, const World& m, const Player& player, float dt) {
     const Vec3 eye = player.pos + Vec3{0, 0, player.eye}, from = b.j.pos + Vec3{0, 0, head(b)};
     std::uniform_real_distribution<float> u(0, 1);
@@ -380,11 +361,10 @@ void Bots::aim(Bot& b, const World& m, const Player& player, float dt) {
         return;
     }
     if (blind) {
-        b.tSees = rules.reaction * .5f;  // coming back into sight, the player is still expected
+        b.tSees = rules.reaction * .5f;
         if (std::exchange(b.guessIn, std::max(0.f, b.guessIn - dt)) > 0) return;
     }
     if (rules.lifelike && b.tSees == 0) {
-        // from an aim that was already there to one that has to turn a lot
         constexpr float kFar = 35 * kDegrees;
         const float off = std::min(1.f, std::fabs(turnTo(b.yaw, std::atan2(eye.y - from.y, eye.x - from.x))) / kFar);
         b.ready = .9f + .35f * off;
@@ -406,35 +386,31 @@ void Bots::aim(Bot& b, const World& m, const Player& player, float dt) {
         b.pulls = u(rng_) < .5f ? -1.f : 1.f;
     }
     if (!b.shooting || b.wait > 0) return;
-    // through the wall it sweeps from side to side of the place
-    constexpr float kSweeps = 45, kSweep = 6;  // cm; radians per second
+    constexpr float kSweeps = 45, kSweep = 6;
     const float across = std::atan2(b.guess.y - from.y, b.guess.x - from.x), swept = kSweeps * std::sin(b.guesses * kSweep) * b.pulls;
     const Vec3 target = blind ? b.guess + Vec3{-std::sin(across) * swept, std::cos(across) * swept, 120}
         : b.aimsAtHead ? eye : exposed(m, from, player, b.gun), v = target - from;
-    if (std::fabs(turnTo(b.yaw, std::atan2(v.y, v.x))) > 12 * kDegrees) return;  // still turning
+    if (std::fabs(turnTo(b.yaw, std::atan2(v.y, v.x))) > 12 * kDegrees) return;
     const float ang = u(rng_) * 6.2831853f,
         r = std::sqrt(u(rng_)) * (b.error + 3 * std::min(1.f, horizontalSpeed(b.j) / 200));
-    // Leftover recoil the bot did not control: climbs a little and pulls to one side, rolled for each burst.
     const float leftover = (1 - rules.control) * std::min(b.nShot * .9f, 6.f);
     const float g = std::atan2(v.y, v.x) + (r * std::cos(ang) + leftover * .85f * b.pulls) * kDegrees,
         h = std::atan2(v.z, std::hypot(v.x, v.y)) + (r * std::sin(ang) + leftover * .35f) * kDegrees;
     const Vec3 dir{std::cos(g) * std::cos(h), std::sin(g) * std::cos(h), std::sin(h)};
     const float away = norm(v);
     if (blind && !reaches(m, from, dir, away, b.gun)) {
-        // that part of the wall stops the bullet: there is no point in going on
         b.guesses = 0;
         b.shooting = false;
         return;
     }
     fire(b, m, player, from, dir, away);
-    if (blind && isSniper(b.gun)) b.guesses = 0;  // one is enough
+    if (blind && isSniper(b.gun)) b.guesses = 0;
     const WeaponStats& w = guns_[size_t(b.gun)];
-    constexpr float kFinger = 1.3f, kSlow = 5;  // a trigger pulled for each shot is slower than the weapon; from here down there are no bursts
+    constexpr float kFinger = 1.3f, kSlow = 5;
     b.wait += (w.automatic ? 1 : kFinger) / w.shot.fireRate;
     if (--b.magazine <= 0) return reload(b);
     if (w.shot.fireRate < kSlow) return;
     if (u(rng_) >= kContinuous[away < 1000 ? 0 : away <= 2000 ? 1 : 2][std::min(b.nShot, 4) - 1]) {
-        // longer pause after a longer burst, also a reference measurement
         b.shooting = false;
         std::normal_distribution<float> g01;
         b.wait = (b.nShot <= 3 ? .34f : b.nShot == 4 ? .6f : .78f) * std::exp(.5f * std::clamp(g01(rng_), -3.f, 3.f));
@@ -442,8 +418,6 @@ void Bots::aim(Bot& b, const World& m, const Player& player, float dt) {
     }
 }
 
-// Where the bot looks: always ahead, the way it appeared. Only one that shoots back turns to the player, after seeing, hearing or
-// being hit by them, and it stays that way when it loses them.
 void Bots::watch(Bot& b, const Vec3& eye, float dt) {
     const Vec3 from = b.j.pos + Vec3{0, 0, head(b)}, d = eye - from;
     const float g = std::atan2(d.y, d.x), up = std::atan2(d.z, std::hypot(d.x, d.y));
@@ -463,10 +437,10 @@ void Bots::watch(Bot& b, const Vec3& eye, float dt) {
     b.tLost = b.seesPlayer ? 0 : b.tLost + dt;
     if (!rules.shootBack || b.dozes || b.tLost > 2) b.aware = false;
     else if (b.seesPlayer && std::fabs(turnTo(b.yaw, g)) < kView) b.aware = true;
-    constexpr float kTurns = .35f;  // of the reaction, until the aim starts moving
+    constexpr float kTurns = .35f;
     const bool turns = b.aware && b.seesPlayer && (!rules.lifelike || b.tSees >= rules.reaction * kTurns);
     const bool alert = rules.shootBack && !b.dozes && (b.tCalled > 0 || turns);
-    constexpr float kLost = .4f;  // seconds until who lost the player looks where the pilot says
+    constexpr float kLost = .4f;
     const bool looksAhead = !b.aware || (rules.lifelike && b.tLost > kLost && b.guesses <= 0);
     if (b.defuses && b.faces) b.gaze = *b.faces;
     else if (b.guesses > 0) b.gaze = std::atan2(b.guess.y - from.y, b.guess.x - from.x);
@@ -478,7 +452,6 @@ void Bots::watch(Bot& b, const Vec3& eye, float dt) {
     b.motion.pitch += ((ahead ? b.nods : b.aware && b.seesPlayer ? up : rules.lifelike ? b.motion.pitch : 0) - b.motion.pitch) * k;
 }
 
-// The legs follow the look: at once when running; standing, with steps in place when the chest cannot turn any further.
 void Bots::animate(Bot& b, float dt) {
     BotMotion& m = b.motion;
     const float speed = horizontalSpeed(b.j);
@@ -492,7 +465,6 @@ void Bots::animate(Bot& b, float dt) {
     } else if (m.defuse > 0 && (m.letsGo += dt) >= BotMotion::kLetsGo) m.defuse = m.letsGo = 0;
     m.gun = b.defuses ? BotPose::kDefuser : gunName(b.gun);
     m.zoom = std::clamp(m.zoom + (b.zoomed ? dt : -dt) / .15f, 0.f, 1.f);
-    // meters of each lap of the walking and running clips: their speed times their duration
     m.stride += dt * speed / (322 + 32 * std::clamp((speed - 371) / 170, 0.f, 1.f));
     if (b.j.onGround) {
         if (m.air > .25f) m.landed = 0;
@@ -517,7 +489,7 @@ void Bots::walk(Bot& b, const World& m, const Vec3& eye, bool looks, float dt, C
     const Vec3 right{-std::sin(b.yaw), std::cos(b.yaw), 0};
     float side = 0, forward = 0;
     if (b.mode == MoveAfterShooting)
-        side = b.wait > .12f && b.nShot > 0 ? b.side : 0;  // stops an instant before shooting again
+        side = b.wait > .12f && b.nShot > 0 ? b.side : 0;
     else {
         b.holds -= dt;
         if (b.holds > 0) return;
@@ -525,15 +497,12 @@ void Bots::walk(Bot& b, const World& m, const Vec3& eye, bool looks, float dt, C
         const float n = norm(d);
         b.tSwap += dt;
         if (n < 25 || b.tSwap > 2) {
-            // arrived, or got stuck
             b.going = !b.going;
             b.tSwap = 0;
             if (b.mode != Peeking) return;
             std::uniform_real_distribution<float> u(0, 1);
             if (b.going) b.holds = .6f + .6f * u(rng_);
-            else
-                // shows up for 150 to 500 ms, as in the drills; sometimes only shows the shoulder and goes back
-                b.holds = b.trips-- > 0 ? 0 : .15f + .35f * u(rng_);
+            else b.holds = b.trips-- > 0 ? 0 : .15f + .35f * u(rng_);
             if (b.going && b.trips < 0) b.trips = int(rng_() % 3);
             return;
         }
@@ -542,7 +511,6 @@ void Bots::walk(Bot& b, const World& m, const Vec3& eye, bool looks, float dt, C
     }
     if (side == 0 && forward == 0) return;
     const Vec3 dir = right * side + Vec3{std::cos(b.yaw), std::sin(b.yaw), 0} * forward, ahead = b.j.pos + dir * 90;
-    // Map searches are expensive: each bot looks around 16 times per second, on alternating steps.
     if (looks)
         b.blocked = m.raycast(b.j.pos + Vec3{0, 0, 100}, ahead + Vec3{0, 0, 100}, true).found
             || !m.raycast(ahead + Vec3{0, 0, 60}, ahead - Vec3{0, 0, 70}, true).found
@@ -645,7 +613,6 @@ std::vector<Matrix> Bots::bones(const Bot& b, float k) const {
     m.pitch = b.before.pitch + (m.pitch - b.before.pitch) * k;
     m.zoom = b.before.zoom + (m.zoom - b.before.zoom) * k;
     m.stride = b.before.stride + (m.stride - b.before.stride) * k;
-    // With the game animations the model faces +X, same as zero yaw.
     const float c = std::cos(m.feet), s = std::sin(m.feet);
     const Vec3 pos = b.ant.pos + (b.j.pos - b.ant.pos) * k;
     Vec3 forward{c, s, 0}, side{-s, c, 0}, up{0, 0, 1};
@@ -663,7 +630,6 @@ std::vector<Matrix> Bots::bones(const Bot& b, float k) const {
 
 Vec3 Bots::waist(const Bot& b, float k) const { return transformPoint({}, bones(b, k)[waist_]); }
 
-// The clips fall on a flat floor: on stairs and ramps the body turns around its feet until the head is also on the ground.
 void Bots::lie(Bot& b, const World& m) const {
     b.lean = 0;
     if (skeleton.names.empty()) return;
@@ -684,11 +650,46 @@ void Bots::lie(Bot& b, const World& m) const {
     b.lean = std::atan2(rise, away);
 }
 
+void Bots::stepFallen(const World& m, const Player& player, float dt) {
+    if (!fallen) return;
+    fallen->before = fallen->motion;
+    fallen->ant = fallen->j;
+    fallen->motion.death = fallen->tDeath += dt;
+    fallen->j.pos = player.pos;
+    if (!fallen->lean && player.onGround) lie(*fallen, m);
+}
+
+void Bots::stepRemote(Bot& b, const World& m, float dt) {
+    b.before = b.motion;
+    if (!b.alive) {
+        b.tDeath += dt;
+        b.motion.death = b.tDeath;
+        if (b.exists && !b.lean) lie(b, m);
+        return;
+    }
+    b.lean.reset();
+    b.tDeath = 0;
+    b.motion.death = 0;
+    b.motion.pitch = b.nods;
+    animate(b, dt);
+}
+
+void Bots::markRemoteHit(Bot& b, int region, const Vec3& dir, bool killed) {
+    if (!killed) {
+        b.motion.hit = 0;
+        b.motion.hitClip = sideClip("HitReact", region, dir, b.motion.feet);
+        return;
+    }
+    b.alive = false;
+    b.tDeath = b.motion.death = 0;
+    b.motion.deathClip = sideClip("Death", region, dir, b.motion.feet, region != Leg && rng_() & 1 ? "_Small" : "");
+}
+
 Hit Bots::aimAt(const Vec3& from, const Vec3& dir, float until, float k, size_t* which) const {
     Hit a;
     a.dist = until;
     for (const Bot& b : list) {
-        if (!b.alive) continue;
+        if (!b.alive || b.friendly) continue;
         const Vec3 v = b.j.pos + Vec3{0, 0, 100} - from;
         const float outside = norm(v - dir * dot(v, dir));
         if (dot(v, dir) < 0 || outside > 180) continue;
@@ -764,7 +765,7 @@ Hit Bots::strike(const Vec3& from, const Vec3& dir, const KnifeSwing& g, const W
     size_t which = 0;
     float best = 1e9f;
     for (const Bot& b : list) {
-        if (!b.alive) continue;
+        if (!b.alive || b.friendly) continue;
         const Vec3 v = b.j.pos + Vec3{0, 0, 100} - from;
         if (norm(v) > g.range + g.radius + 200) continue;
         const auto o = bones(b, k);
@@ -781,8 +782,7 @@ Hit Bots::strike(const Vec3& from, const Vec3& dir, const KnifeSwing& g, const W
             const float outside = norm(onAxis(from + dir * t) - from - dir * t);
             if (t == 0 && dot(onAxis(from) - from, dir) < 0) continue;
             const float note = t + outside * .5f;
-            if (note >= best)
-                continue;  // the nearest and most centered wins
+            if (note >= best) continue;
             const Vec3 axis = onAxis(from + dir * t), recovery = from - axis;
             const Vec3 tap = axis + recovery * (std::min(c.radius, norm(recovery)) / std::max(1e-3f, norm(recovery)));
             if (m.raycast(from, tap).found) continue;
@@ -816,7 +816,7 @@ Hit Bots::shoot(const Vec3& from, const Vec3& dir, float until, const Damage& da
     if (!a.found) return a;
     a.damage = damage.at(a.dist, a.region);
     if (walls) a.damage *= walls->left(a.dist);
-    constexpr float kFar = 1000;  // from here on a pellet slows less
+    constexpr float kFar = 1000;
     list[which].j.tag(walls && walls->left(a.dist) < 1 ? Tag::ThroughWall : pellet && a.dist > kFar ? Tag::FarPellet : Tag::Bullet);
     hurt(list[which], a, dir);
     return a;
