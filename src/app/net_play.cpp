@@ -307,14 +307,28 @@ void App::pollNet() {
             case net::RoomEvent::Kind::Finisher: {
                 const auto& f = ev.finisher;
                 if (!level.isMenu && finisher.isReady()) {
-                    if (!f.finisherId.empty() && f.finisherId != finisher.loadedKey()) {
+                    if (!f.finisherId.empty() && !finisher.select(f.finisherId)) {
                         const std::filesystem::path file = dataFolder / L"finishers"
                             / (std::wstring(f.finisherId.begin(), f.finisherId.end()) + L".fin");
                         if (isCurrent(file, FinisherPlayer::kVersion))
-                            finisher.load(renderer.dev(), file.wstring(), f.finisherId);
+                            finisher.load(renderer.dev(), file.wstring(), f.finisherId, bots.skeleton.names.size());
                     }
-                    if (finisher.hasFinisher())
+                    if (finisher.hasFinisher()) {
+                        for (size_t i = 0; i < netRemoteIds.size() && i < bots.list.size(); i++) {
+                            if (netRemoteIds[i] == f.victimId) {
+                                bots.list[i].finisherAnim = true;
+                                bots.list[i].dissolves = false;
+                                bots.list[i].finisherHideAt = finisher.hideCorpse() ? finisher.hideCorpseTime() : 99.f;
+                                bots.list[i].tDeath = 0;
+                                break;
+                            }
+                        }
+                        bots.finisherClip = finisher.victimClip();
+                        bots.finisherPlayRate = finisher.victimPlayRate();
                         finisher.play({f.px, f.py, f.pz}, f.yaw, level.world(), sound);
+                        // Restore local weapon's selected finisher key after starting playback
+                        syncActiveFinisher();
+                    }
                 }
                 break;
             }

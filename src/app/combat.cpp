@@ -42,6 +42,8 @@ bool App::botsActive() const {
 
 void App::restartBots() {
     finisher.stop(sound);
+    bots.finisherClip.reset();
+    if (!drill && !program.net.active()) Weapon::match.last = false;
     chatMatch();
     life = kFullLife;
     deaths = 0;
@@ -73,6 +75,8 @@ void App::stopRoundSounds() {
 
 void App::restartDrill() {
     finisher.stop(sound);
+    bots.finisherClip.reset();
+    Weapon::match.last = false;
     stopRoundSounds();
     backToStart();
     restartBots();
@@ -173,21 +177,29 @@ void App::hitEffect(const Hit& hit, const Vec3& at, const Vec3& dir, float fallo
         hit.killed || hit.who < 0 ? -1 : hit.who * kBones + hit.bone);
 }
 
-bool App::isLastKillOfRound(int botIndex) const {
+bool App::isLastKillOfRound(int botIndex, int killedCount) const {
     if (program.net.active()) {
         if (program.net.roomMode() != net::RoomMode::TeamDuel) return false;
         return botIndex >= 0 && size_t(botIndex) < netRemoteIds.size() && program.net.isLastEnemy(netRemoteIds[size_t(botIndex)]);
     }
-    if (drill) return drill->remaining() == 1;
-    // Range / Skin Test: only when the user explicitly enabled "Next Kill Is the Last of the Round"
+    if (drill) {
+        const int rem = drill->remaining();
+        return rem > 0 && killedCount >= rem;
+    }
+    // Range / Free Play: NEVER triggers on a fixed kill count (like 5); ONLY when explicitly toggled in Skin Test!
     return Weapon::match.last;
 }
 
-void App::triggerFinisher(const Vec3& pos, float victimYaw, uint8_t victimNetId) {
-    if (finisher.isReady() && finisher.hasFinisher())
-        finisher.play(pos, victimYaw, level.world(), sound);
-    if (program.net.active() && program.net.roomMode() == net::RoomMode::TeamDuel && finisher.hasFinisher()) {
-        program.net.sendFinisher({0, program.net.localId(), victimNetId, pos.x, pos.y, pos.z, victimYaw, finisherKey});
+void App::triggerFinisher(Bot& victim, uint8_t victimNetId) {
+    if (!finisher.isReady() || !finisher.hasFinisher()) return;
+    victim.finisherAnim = true;
+    victim.dissolves = false;
+    victim.finisherHideAt = finisher.hideCorpse() ? finisher.hideCorpseTime() : 99.f;
+    bots.finisherClip = finisher.victimClip();
+    bots.finisherPlayRate = finisher.victimPlayRate();
+    finisher.play(victim.j.pos, victim.yaw, level.world(), sound);
+    if (program.net.active() && program.net.roomMode() == net::RoomMode::TeamDuel) {
+        program.net.sendFinisher({0, program.net.localId(), victimNetId, victim.j.pos.x, victim.j.pos.y, victim.j.pos.z, victim.yaw, finisherKey});
     }
 }
 
@@ -219,18 +231,16 @@ void App::playerShot(std::vector<Bullet>& bullets, const Damage& damage, bool is
         bool lastKill = false;
         int lastWho = -1;
         for (const auto& [hit, wall] : kills) {
-            if (isLastKillOfRound(hit.who)) {
+            if (isLastKillOfRound(hit.who, int(kills.size()))) {
                 lastKill = true;
                 lastWho = hit.who;
             }
         }
         if (program.net.active() || drill) Weapon::match.last = lastKill;
         celebrateKill(weapon, head);
-        if (lastKill && lastWho >= 0 && size_t(lastWho) < bots.list.size()) {
-            Bot& victim = bots.list[size_t(lastWho)];
-            if (finisher.hasFinisher()) victim.dissolves = true;
+        if (lastKill && hand < 2 && lastWho >= 0 && size_t(lastWho) < bots.list.size()) {
             const uint8_t vid = (program.net.active() && size_t(lastWho) < netRemoteIds.size()) ? netRemoteIds[size_t(lastWho)] : 0;
-            triggerFinisher(victim.j.pos, victim.yaw, vid);
+            triggerFinisher(bots.list[size_t(lastWho)], vid);
         }
         for (const auto& [hit, wall] : kills) feedKill(hit, weapon.name(), wall);
         for (size_t i = 0; i < kills.size(); i++) narrateKill(kills[i].first, false, int(kills.size() - 1 - i));
@@ -258,16 +268,11 @@ void App::knifeSwing(const KnifeSwing& g, int which) {
     hitEffect(c, where, knifeDir, 1);
     sound.play(botRenderer.sounds[0]);
     if (c.killed) {
-        const bool lastKill = isLastKillOfRound(c.who);
+        const bool lastKill = isLastKillOfRound(c.who, 1);
         if (program.net.active() || drill) Weapon::match.last = lastKill;
         Weapon::match.victim = botRenderer.agents.portrait(c.agent);
         celebrateKill(knife);
-        if (lastKill && c.who >= 0 && size_t(c.who) < bots.list.size()) {
-            Bot& victim = bots.list[size_t(c.who)];
-            if (finisher.hasFinisher()) victim.dissolves = true;
-            const uint8_t vid = (program.net.active() && size_t(c.who) < netRemoteIds.size()) ? netRemoteIds[size_t(c.who)] : 0;
-            triggerFinisher(victim.j.pos, victim.yaw, vid);
-        }
+        // Knives never trigger a gun's finisher
         feedKill(c, kKnife, false);
         narrateKill(c, true);
         life = mode->lifeAfterKill(life);

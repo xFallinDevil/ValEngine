@@ -102,6 +102,7 @@ private:
     const char* agentName() const;
     void connectImpacts();
     void requestFinisher(const Skin* skin);
+    void syncActiveFinisher();
     void pollFinisher();
     void connectSurfaces();
     void readStatsFile();
@@ -143,8 +144,8 @@ private:
     void hitSound(Judgement judgement);
     void knifeSwing(const KnifeSwing& swing, int which);
     void feedKill(const Hit& hit, const std::string& weaponName, bool wall);
-    bool isLastKillOfRound(int botIndex) const;
-    void triggerFinisher(const Vec3& pos, float victimYaw, uint8_t victimNetId = 0);
+    bool isLastKillOfRound(int botIndex, int killedCount = 1) const;
+    void triggerFinisher(Bot& victim, uint8_t victimNetId = 0);
 
     // simulation.cpp: keys, movement and weapon
     void readKeys();
@@ -451,6 +452,10 @@ private:
     Impacts impacts;
     FinisherPlayer finisher;
     std::string finisherError, finisherKey, finisherLoading;
+    struct PendingFinisher {
+        std::string key, file, color, level;
+    };
+    std::optional<PendingFinisher> pendingFinisher;
     GameReader finisherReader;
     bool readingFinisher = false;
     bool impactsRead = false;

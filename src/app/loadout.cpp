@@ -102,6 +102,7 @@ void App::use(const std::string& n, const std::string& color, bool take) {
         skinInUse[n] = request.color;
         saveLoadout();
         request = {};
+        syncActiveFinisher();
         return;
     }
     // Phaseguard and Recon: the pieces are rolled when the weapon is born (on purchase), not on each equip. Each grip has its own
@@ -133,13 +134,13 @@ void App::use(const std::string& n, const std::string& color, bool take) {
         return;
     }
     weapon.ask(renderer, n, weaponFile(n).wstring(), skinPath.wstring(), side);
-    requestFinisher(k);
     wantedWeapon = n;
     if (take) hand = slotOf(n);
     loadout[size_t(slotOf(n))] = n;
     skinInUse[n] = request.color;
     saveLoadout();
     request = {};
+    syncActiveFinisher();
 }
 
 void App::startWeapons() {
@@ -425,27 +426,47 @@ static std::string finisherSafeKey(const std::string& color) {
     return out;
 }
 
+void App::syncActiveFinisher() {
+    if (!finisher.isReady()) return;
+    if (hand == 2 || abilityInHand()) {
+        finisherKey.clear();
+        finisher.select("");
+        return;
+    }
+    const std::string& heldWeapon = loadout[size_t(hand)];
+    const auto it = skinInUse.find(heldWeapon);
+    const Skin* k = (it == skinInUse.end() || it->second.empty()) ? nullptr : findSkin(heldWeapon, it->second);
+    requestFinisher(k);
+}
+
 void App::requestFinisher(const Skin* skin) {
     if (!finisher.isReady()) return;
     if (!skin || skin->color.empty() || skin->level.empty()) {
         finisherKey.clear();
-        finisher.clearLoaded();
+        pendingFinisher.reset();
+        finisher.select("");
         return;
     }
     const std::string key = finisherSafeKey(skin->color);
-    if (key.empty() || key == finisherKey) return;
+    if (key.empty()) return;
     finisherKey = key;
+    if (finisher.select(key)) return;
     const std::filesystem::path dir = dataFolder / L"finishers";
     const std::filesystem::path file = dir / (std::wstring(key.begin(), key.end()) + L".fin");
     if (isCurrent(file, FinisherPlayer::kVersion)) {
-        finisher.load(renderer.dev(), file.wstring(), key);
+        finisher.load(renderer.dev(), file.wstring(), key, bots.skeleton.names.size());
         return;
     }
-    if (!readingFinisher && !test.on) {
-        std::error_code ec;
-        std::filesystem::create_directories(dir, ec);
+    // Clear active pack immediately so the previous skin's finisher never plays while the new one extracts
+    finisher.select("");
+    if (test.on) return;
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (!readingFinisher) {
         finisherLoading = key;
         readingFinisher = finisherReader.init({"finisher", textOf(file), skin->color, skin->level});
+    } else if (finisherLoading != key) {
+        pendingFinisher = PendingFinisher{key, textOf(file), skin->color, skin->level};
     }
 }
 
@@ -455,8 +476,23 @@ void App::pollFinisher() {
         if (r) readingFinisher = false;
         if (r == 1 && !finisherLoading.empty()) {
             const std::filesystem::path file = dataFolder / L"finishers" / (std::wstring(finisherLoading.begin(), finisherLoading.end()) + L".fin");
-            if (finisherLoading == finisherKey && isCurrent(file, FinisherPlayer::kVersion))
-                finisher.load(renderer.dev(), file.wstring(), finisherKey);
+            if (isCurrent(file, FinisherPlayer::kVersion)) {
+                finisher.load(renderer.dev(), file.wstring(), finisherLoading, bots.skeleton.names.size());
+                // Keep active selection aligned with whichever weapon/skin is currently in hand
+                if (finisherLoading != finisherKey) finisher.select(finisherKey);
+            }
+        }
+        if (!readingFinisher && pendingFinisher) {
+            const PendingFinisher next = *pendingFinisher;
+            pendingFinisher.reset();
+            const std::filesystem::path file = dataFolder / L"finishers" / (std::wstring(next.key.begin(), next.key.end()) + L".fin");
+            if (isCurrent(file, FinisherPlayer::kVersion)) {
+                finisher.load(renderer.dev(), file.wstring(), next.key, bots.skeleton.names.size());
+                if (next.key != finisherKey) finisher.select(finisherKey);
+            } else {
+                finisherLoading = next.key;
+                readingFinisher = finisherReader.init({"finisher", next.file, next.color, next.level});
+            }
         }
     }
 }
@@ -507,6 +543,7 @@ void App::changeHand() {
     } else if (previousHand == 2)
         knife.store(sound);
     previousHand = hand;
+    syncActiveFinisher();
 }
 
 void App::pollWeapons() {

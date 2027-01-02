@@ -2,8 +2,9 @@
 #include "app/hud_style.h"
 #include "engine/render/shader.h"
 #include <algorithm>
-#include <random>
 #include <cctype>
+#include <cstdio>
+#include <random>
 #include <imgui_impl_dx11.h>
 #include <imgui_impl_win32.h>
 #include <psapi.h>
@@ -37,8 +38,37 @@ void App::message(const std::string& text, const char* title, UINT icon) const {
     if (!test.on) MessageBoxA(window, text.c_str(), title, icon);
 }
 
+static std::filesystem::path gCrashLogPath;
+
+static LONG WINAPI valEngineCrashHandler(EXCEPTION_POINTERS* info) {
+    if (!gCrashLogPath.empty() && info && info->ExceptionRecord) {
+        std::ofstream f(gCrashLogPath, std::ios::app);
+        char mod[MAX_PATH]{};
+        HMODULE hm = nullptr;
+        uintptr_t rva = 0;
+        if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCSTR>(info->ExceptionRecord->ExceptionAddress), &hm) && hm) {
+            GetModuleFileNameA(hm, mod, MAX_PATH);
+            rva = uintptr_t(info->ExceptionRecord->ExceptionAddress) - uintptr_t(hm);
+        }
+        char buf[384];
+        std::snprintf(buf, sizeof buf, "CRASH code=0x%08lX addr=0x%p mod=%s rva=0x%llX\n",
+            static_cast<unsigned long>(info->ExceptionRecord->ExceptionCode),
+            info->ExceptionRecord->ExceptionAddress,
+            mod[0] ? mod : "<unknown>",
+            static_cast<unsigned long long>(rva));
+        f << buf;
+        f.flush();
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 int App::run(HINSTANCE instance) {
     const double asked = now();
+    if (!test.on) {
+        gCrashLogPath = dataFolder / L"crash.log";
+        SetUnhandledExceptionFilter(valEngineCrashHandler);
+    }
     if (test.on) {
         ui.unattended = true;
         // a crash ends the test instead of opening a Windows dialog; and whoever is using the computer comes first
@@ -381,6 +411,8 @@ bool App::frame() {
 void App::close() {
     if (ui.ready) chatMatch();
     sound.muteAll();
+    finisher.shutdown();
+    bots.finisherClip.reset();
     if (!ui.unattended) ClipCursor(nullptr);
     const bool saved = test.on || saveSettings(settings, settingsFile);
     if (!saved) MessageBoxW(window, L"Could not save the settings.", L"ValEngine", MB_ICONWARNING);
