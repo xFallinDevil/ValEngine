@@ -136,6 +136,7 @@ sealed partial class Weapon {
         var soundSeen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         bool hideCorpse = true;
+        bool foundHideCorpse = false;
         float hideCorpseTime = 1.15f;
         bool foundHideTime = false;
         float victimPlayRate = 1.0f;
@@ -165,13 +166,25 @@ sealed partial class Weapon {
                 || mn == "plane" || mn == "cylinder";
         }
 
+        static bool TryReadFloat(UObject obj, string name, out float value) {
+            value = 0;
+            var raw = obj.Properties.FirstOrDefault(p => p.Name.Text == name)?.Tag?.GenericValue;
+            if (raw is float f) { value = f; return true; }
+            if (raw is double d) { value = (float)d; return true; }
+            if (raw is int iv) { value = iv; return true; }
+            return false;
+        }
+
         var chain = Stats.Inheritance(Stats.Standard(game, fxc));
         foreach (var o in chain) {
-            if (!foundHideTime && o.TryGetValue(out float hct, "HideCorpseTime") && hct > 0f) {
+            if (!foundHideTime && TryReadFloat(o, "HideCorpseTime", out var hct) && hct > 0f) {
                 hideCorpseTime = hct;
                 foundHideTime = true;
             }
-            if (o.TryGetValue(out bool hc, "HideCorpse")) hideCorpse = hc;
+            if (!foundHideCorpse && o.TryGetValue(out bool hc, "HideCorpse")) {
+                hideCorpse = hc;
+                foundHideCorpse = true;
+            }
 
             if (o.Owner == null) continue;
             foreach (var e in o.Owner.GetExports()) {
@@ -180,16 +193,16 @@ sealed partial class Weapon {
                     && e.ExportType.Contains("ShooterCharacter", StringComparison.OrdinalIgnoreCase)) {
                     if (Stats.Package(Stats.Value([e], "3P_Animation")) is {} animPkg && game.TryLoadPackage(animPkg, out _)) {
                         victimAnimPkg = animPkg;
-                        if (e.TryGetValue(out float pr, "3P_PlayRate") && pr > 0.05f) victimPlayRate = pr;
+                        if (TryReadFloat(e, "3P_PlayRate", out var pr) && pr > 0.05f) victimPlayRate = pr;
                     }
                 }
                 if (e.ExportType == "PostProcessComponent" && e.GetOrDefault("bVisible", true)) skyDim = 0.30f;
 
                 float lag = 0;
                 double[] pos = [0, 0, 0], rot = [0, 0, 0, 1], scale = [1, 1, 1];
-                if (e.TryGetValue(out float d0, "DelayBeforeAutoStart")) lag = d0;
-                else if (e.TryGetValue(out float d1, "InitialDelay")) lag = d1;
-                else if (e.TryGetValue(out float d2, "Delay")) lag = d2;
+                if (TryReadFloat(e, "DelayBeforeAutoStart", out var d0)) lag = d0;
+                else if (TryReadFloat(e, "InitialDelay", out var d1)) lag = d1;
+                else if (TryReadFloat(e, "Delay", out var d2)) lag = d2;
                 var locV = Vector3.Zero;
                 var rotQ = Quaternion.Identity;
                 var scV = Vector3.One;

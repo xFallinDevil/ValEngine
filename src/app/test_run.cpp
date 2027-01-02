@@ -14,6 +14,10 @@ void App::testSettings() {
     if (!test.voices.empty()) settings.narration = test.voices[0] == '1' ? 1.f : 0.f;
     if (!test.left.empty()) settings.leftHanded = test.left[0] == '1' ? 1.f : 0.f;
     if (!test.tracers.empty()) settings.tracers = test.tracers[0] == '1' ? 1.f : 0.f;
+    char qualBuf[8]{};
+    size_t qn = 0;
+    getenv_s(&qn, qualBuf, "VAL_QUALITY");
+    if (qn) settings.graphicsQuality = float(std::clamp(std::atoi(qualBuf), 0, 3));
     char variant[8]{};
     size_t n = 0;
     getenv_s(&n, variant, "VAL_VARIANT");
