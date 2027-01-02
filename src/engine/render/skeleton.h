@@ -14,7 +14,7 @@ struct Bone {
 
 using Matrix = std::array<float, 16>;
 
-inline constexpr size_t kMaxBones = 160;  // of one model; the same number is in model_shader.h
+inline constexpr size_t kMaxBones = 256;  // of one model; the same number is in model_shader.h
 using BoneMatrices = std::array<Matrix, kMaxBones>;
 
 inline Quat operator*(Quat a, Quat b) {

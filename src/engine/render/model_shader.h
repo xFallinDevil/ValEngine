@@ -9,7 +9,7 @@ cbuffer Q : register(b0) {
     float4 mark[128];
 };
 
-cbuffer O : register(b1) { row_major float4x4 bone[160]; };
+cbuffer O : register(b1) { row_major float4x4 bone[256]; };
 cbuffer M : register(b2) { float4 tint, uses; };
 Texture2D tColor : register(t0);
 Texture2D tNor : register(t1);

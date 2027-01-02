@@ -119,6 +119,9 @@ void Particles::bind(std::shared_ptr<const void> owner, const WeaponEffects& e, 
             }
     }
     for (const FxPlace& l : e.places) {
+        if (l.system >= 0 && size_t(l.system) < e.systems.size()
+            && e.systems[size_t(l.system)].name.find("Debug_VFX") != std::string::npos)
+            continue;
         if (l.group > 0 && l.action == action && rolled[l.group]-- != 0) continue;
         // of another variant (ORA); the inspection only spawns when it swaps the variant, and already with the new one
         if (l.group < 0 && (-1 - l.group != e.isNew || (action == names::kInspect && e.tSwap > e.swapAt))) continue;

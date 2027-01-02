@@ -103,7 +103,8 @@ bool FinisherPlayer::load(ID3D11Device* d, const std::wstring& file, const std::
             particles_.prepare(activePack_, activePack_->fx, activePack_->pin);
         }
         return true;
-    } catch (const std::exception&) {
+    } catch (const std::exception& e) {
+        OutputDebugStringA(("FinisherPlayer::load failed (" + key + "): " + e.what() + "\n").c_str());
         return false;
     }
 }

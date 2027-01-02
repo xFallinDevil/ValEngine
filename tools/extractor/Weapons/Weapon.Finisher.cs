@@ -674,7 +674,7 @@ sealed partial class Weapon {
                 if (animPkg != null) CollectAnimNotifies(animPkg, $"prop{propIdx}", delay);
                 using var ms = new MemoryStream();
                 using var pw = new BinaryWriter(ms);
-                wObj.Write(pw, m, overrides.Length > 0 ? overrides : null, Used(m));
+                wObj.Write(pw, m, overrides.Length > 0 ? overrides : null);
                 Write(pw, local);
                 pw.Write(delay);
                 if (seq != null) {
@@ -729,6 +729,21 @@ sealed partial class Weapon {
         w.Write(0);  // glows
         w.Write(0);  // variants
         SaveSounds(game, w, sounds);
+
+        // Finisher skybox/skydome materials default to Opacity=0 because UE animates them via Blueprint Timeline.
+        for (var i = 0; i < wObj.allReady.Count && i < wObj.paints.Count; i++) {
+            var matName = wObj.allReady[i].Name;
+            if (!matName.Contains("SkyBox", StringComparison.OrdinalIgnoreCase)
+                && !matName.Contains("SkyDome", StringComparison.OrdinalIgnoreCase)
+                && !matName.Contains("Sky_Dome", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var pt = wObj.paints[i];
+            if (pt?.Rebuild == null) continue;
+            if (pt.Number?.Invoke("Opacity") is <= 0.01f) {
+                var rebuilt = pt.Rebuild(new Dictionary<string, float> { ["Opacity"] = 1.0f }, []);
+                wObj.paints[i] = pt with { Stats = rebuilt };
+            }
+        }
 
         using (var f = new BinaryWriter(File.Create(tmp))) {
             f.Write("TRFp"u8);
