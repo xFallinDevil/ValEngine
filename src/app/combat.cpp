@@ -178,13 +178,14 @@ void App::hitEffect(const Hit& hit, const Vec3& at, const Vec3& dir, float fallo
 }
 
 bool App::isLastKillOfRound(int botIndex, int killedCount) const {
+    (void)killedCount;
     if (program.net.active()) {
         if (program.net.roomMode() != net::RoomMode::TeamDuel) return false;
         return botIndex >= 0 && size_t(botIndex) < netRemoteIds.size() && program.net.isLastEnemy(netRemoteIds[size_t(botIndex)]);
     }
     if (drill) {
-        const int rem = drill->remaining();
-        return rem > 0 && killedCount >= rem;
+        // bots.shoot() / bots.strike() already called drill->died(), so 0 remaining means this kill just cleared the final enemy!
+        return drill->remaining() == 0;
     }
     // Range / Free Play: NEVER triggers on a fixed kill count (like 5); ONLY when explicitly toggled in Skin Test!
     return Weapon::match.last;

@@ -32,6 +32,7 @@ public:
     bool isReady() const { return ready_; }
     bool hasFinisher() const { return activePack_ && activePack_->hasFinisher; }
     bool active() const { return active_; }
+    float elapsed() const { return elapsed_; }
     float skyDim() const;
     bool hideCorpse() const { return activePack_ ? activePack_->hideCorpse : true; }
     float hideCorpseTime() const { return activePack_ ? activePack_->hideCorpseTime : 1.15f; }

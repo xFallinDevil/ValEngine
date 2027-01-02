@@ -63,6 +63,9 @@ bool FinisherPlayer::load(ID3D11Device* d, const std::wstring& file, const std::
             smoothGradients(ts, pt);
             p->tex = createTextures(d, ts);
             p->pin = Paints::create(d, pt, p->tex);
+            // VFX/prop materials often have no simple BaseColor texture (mode=0) even though their full UE DXBC Paint compiled cleanly
+            for (size_t i = 0; i < p->mat.size() && i < p->pin.size(); i++)
+                if (p->pin[i].exists && p->mat[i].mode == 0) p->mat[i].mode = 1;
             p->fxcName = l.text();
             p->hideCorpse = l.one<int>() != 0;
             p->hideCorpseTime = std::clamp(l.one<float>(), 0.05f, 8.0f);
